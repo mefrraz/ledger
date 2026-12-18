@@ -262,6 +262,8 @@ export const workSheets = pgTable(
     workNumber: text("work_number").notNull().default(""),
     projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
     status: text("status").$type<SheetStatus>().default("draft"),
+    /** Data/hora da submissão (v10.8); null em rascunhos. */
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
     notes: text("notes"),
     ...timestamps,
   },

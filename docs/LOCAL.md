@@ -373,6 +373,7 @@ $COMPOSE config > /dev/null
 3. Reveja alterações em `deploy/local/.env.example` e no `docker-compose.yml`; acrescente ao seu `.env` as variáveis novas, se existirem.
 
    Na v10.7, a variável nova é `EMAIL_REPLY_TO` (opcional; ex.: `rh@eqx.pt`). O `.env` de produção não é alterado automaticamente: acrescente-a quando quiser Reply-To nos emails. Para mostrar `rh@eqx.pt` no `From` é preciso SMTP autenticado de `mail.eqx.pt` (`SMTP_HOST=mail.eqx.pt`, `SMTP_USER`/`SMTP_PASS` da caixa e `EMAIL_FROM` com `rh@eqx.pt`); com Gmail, mantenha o From Gmail e use `EMAIL_REPLY_TO`.
+   A v10.8 não introduz variáveis de ambiente novas.
 4. Reconstrua e aplique:
 
    ```bash
@@ -384,6 +385,8 @@ $COMPOSE config > /dev/null
    As migrações (`npm run db:migrate`) são aplicadas automaticamente pelo entrypoint antes de `npm start`.
 
    A migração `0003_account_security_audit_email.sql` cria `user_sessions`, `email_verification_tokens`, `audit_log`, `email_log` e `users.email_verified_at`, e marca as contas existentes como verificadas (grandfathering). As sessões existentes (JWTs sem `sid`) continuam válidas e são adotadas automaticamente; ver a secção 14.
+
+   A migração `0004_work_sheets_submitted_at.sql` adiciona `work_sheets.submitted_at` e preenche as folhas já `submitted`/`reviewed` com `COALESCE(updated_at, created_at)` (o `updated_at` das linhas existentes não muda). Ver a secção 15.
 
 5. Confirme `/api/health`, o login e um fluxo principal (folha, validação, email).
 6. Se algo falhar, volte ao commit/tag anterior, reconstrua (`$COMPOSE up -d --build`) e, se a base de dados tiver sido migrada de forma incompatível, restaure o backup.
@@ -835,7 +838,34 @@ Esta secção descreve o comportamento introduzido na v10.7. Nada disto exige 2F
 
 ---
 
-## 15. Notas e limitações atuais
+## 15. Folhas: data de submissão, API e deep link (v10.8)
+
+Esta secção descreve o comportamento introduzido na v10.8, do lado Ledger. Em produção, a migração `0004` só é aplicada no deploy (o root revê e aplica); não foi executada por esta fase.
+
+### `submitted_at` e migração `0004`
+
+- `work_sheets.submitted_at` (`timestamptz`, nullable) regista a submissão. A migração `0004_work_sheets_submitted_at.sql` adiciona a coluna e faz backfill das folhas existentes com `status` `submitted` ou `reviewed` usando `COALESCE(updated_at, created_at)`; `draft` fica `null`. O trigger de `updated_at` é suspenso durante o backfill para não alterar `updated_at` das linhas existentes. Nenhuma outra tabela é alterada.
+- **Submissão**: ao passar a `submitted` (no worker, via `saveWorkSheetWithEntries`, ou no backend/admin), `submitted_at` é preenchida com a hora atual. Se a folha já estava submetida, edições subsequentes mantêm a primeira data; ao validar (`reviewed`) mantém-se. Se uma folha voltar a rascunho, `submitted_at` é limpa e uma nova submissão regista nova data. Folhas criadas já como `submitted` também recebem a data.
+- **Validação direta sem submissão**: uma folha `draft` validada diretamente (`validar`/validação em massa) mantém `submitted_at` a `null`; a data efetiva da folha passa a ser `updated_at`.
+- O campo é exposto no DTO do backend (`submitted_at`) em `listWorkSheets`/`getWorkSheet` e na API (`GET /api/v1/folhas` e `/:id`).
+
+### API `GET /api/v1/folhas` (contrato DSH)
+
+- Requer API key; a chave `read` pode ler. Parâmetros: `status` (`draft`/`submitted`/`reviewed`), `week_start`, `since` (ISO 8601), `limit` (por omissão 100, máximo 200) e `offset`. Valores inválidos devolvem `400 VALIDATION`.
+- Resposta aditiva: `submitted_at`, `updated_at`, `hours` (soma das entradas em minutos/60, 2 casas; `0` sem entradas), `worker` (`id`, `full_name`, `email`, `external_ref`) e `project` (`id`, `name`, `client_id`, `client_name`; `null` sem obra). `client`, `work_number`, `status`, `created_at` e os restantes campos atuais mantêm-se; notas, assinaturas e entradas não são expostas na lista.
+- Ordenação: `COALESCE(submitted_at, updated_at, created_at) DESC`. `since` usa a mesma expressão (`>= since`). No DSH, `worker.external_ref` é mapeado para `employee.eqx_id`; folhas sem `external_ref` aparecem sem ficha associada.
+- No modo cloud legado a resposta mantém-se a anterior (sem os campos novos); os filtros são validados e `since` usa `updated_at` como aproximação. Detalhe completo em `docs/API.md`.
+
+### Deep link `/hr/folhas/[id]`
+
+- Página de leitura para admin/RH, destino do link `https://eqx.duckdns.org/hr/folhas/<sheet_id>` gerado pelo DSH. Sem sessão redireciona para `/auth/login`; worker é redirecionado para `/worker/dashboard`.
+- Mostra trabalhador (nome, email, `external_ref`), semana, horas (formato `Xh Ym` e decimal), estado, empresa/obra e `work_number`, datas de submissão/atualização e a tabela de entradas (dia, turno, horário, descrição, tipo de trabalho e obra), com link para `/hr/users/<worker_id>`.
+- Folha inexistente ou id inválido: `404`. Não tem ações novas de edição/validação; essas continuam no dashboard e na folha do trabalhador. No modo cloud legado a página responde `404`.
+- A rota é servida pelo mesmo servidor/`APP_URL`; para o DSH, o link deve usar o domínio público configurado (`APP_URL`).
+
+---
+
+## 16. Notas e limitações atuais
 
 - **Build:** a imagem usa `next start` (Node 20, `node_modules` de produção, `.next`, `public`, `drizzle/`, `scripts/`). O modo `output: standalone` não está ativado em `next.config.js`; pode ser adotado numa iteração futura para reduzir a imagem. O `next.config.js` não foi alterado por esta entrega.
 - **Scripts:** `db:migrate`, `db:seed` e `create-admin` são scripts `.mjs` puros (Node 20) e requerem apenas dependências de produção. O `db:generate` é de desenvolvimento.
@@ -847,10 +877,11 @@ Esta secção descreve o comportamento introduzido na v10.7. Nada disto exige 2F
 - **Healthcheck:** depende de `/api/health`; se a rota não existir na versão em uso, o script tenta `/auth/login` e `/`.
 - **Primeiro arranque:** a base de dados é inicializada com a `POSTGRES_PASSWORD` do primeiro arranque; alterações posteriores no `.env` não a alteram sem intervenção na BD.
 - **v10.7 (âmbito e limites):** 2FA/TOTP/passkeys, SSO e o âmbito multi-RH (DSH #7) estão fora desta fase. O email não verificado não bloqueia login nem folhas; é um estado visível. A verificação de email e as sessões só existem no modo local; o modo cloud mantém o comportamento legado para essas áreas. A limpeza de `audit_log`/`email_log` é manual (scripts acima), não automática. A retenção de sessões é de 7 dias e o `last_seen` é atualizado a cada validação bem-sucedida; linhas de `user_sessions` expiradas/revogadas e tokens de verificação usados não são apagados automaticamente (podem ser limpos manualmente com SQL ou com o script de limpeza alargado numa fase futura). O email de verificação é enviado pelo transporte configurado; com `EMAIL_TRANSPORT=none` fica registado como `skipped` e o admin pode usar o link de fallback.
+- **v10.8 (âmbito e limites):** os novos campos da API (`submitted_at`, `hours`, `worker.external_ref`, `project`) e a página `/hr/folhas/[id]` só existem no modo local; o modo cloud legado mantém a resposta anterior e a página responde `404`. A página não substitui o dashboard nem acrescenta validação/edição. `since` usa a data efetiva `COALESCE(submitted_at, updated_at, created_at)`, pelo que uma folha antiga validada recentemente não entra numa janela `since` posterior à submissão. `hours` é arredondado a 2 casas e nunca é negativo. O mapeamento para colaboradores no DSH depende de `worker.external_ref = employee.eqx_id`; não é feito por email.
 
 ---
 
-## 16. Checklist pós-instalação
+## 17. Checklist pós-instalação
 
 - [ ] `deploy/local/.env` criado, com `chmod 600`, segredos fortes e `APP_URL` correto.
 - [ ] `deploy/local/data/postgres` e `deploy/local/data/storage` criados; permissões do storage ajustadas (UID 1001).
@@ -864,3 +895,4 @@ Esta secção descreve o comportamento introduzido na v10.7. Nada disto exige 2F
 - [ ] Firewall/reverse proxy revistos; `DB_PORT` não exposto.
 - [ ] Marca personalizada (se aplicável) e rebuild efetuado.
 - [ ] v10.7: `EMAIL_REPLY_TO` definido (se aplicável), `/hr/emails/log` e `/hr/auditoria` acessíveis, sessões visíveis em `/hr/users/[id]`, `ADMIN_DELETE_PASSWORD` definida e política de password testada (mín. 10, 3 de 4 tipos).
+- [ ] v10.8: migração `0004` aplicada (coluna `work_sheets.submitted_at` e backfill), `GET /api/v1/folhas?status=submitted&limit=5` devolve `submitted_at`, `hours`, `worker.external_ref` e `project`, página `/hr/folhas/<id>` acessível como admin/RH (404 para id inexistente e redirect para worker), deep link do DSH a apontar para `APP_URL`.

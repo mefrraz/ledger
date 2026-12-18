@@ -94,6 +94,8 @@ export function toProjectSummary(row: ProjectRow, client?: { name: string } | nu
     id: row.id,
     name: row.name,
     number: row.number,
+    client_id: row.clientId,
+    client_name: client?.name ?? null,
     ...(client !== undefined ? { client } : {}),
   };
 }
@@ -119,7 +121,12 @@ export function toWorkEntryDTO(row: WorkEntryRow): WorkEntryDTO {
 }
 
 export interface WorkSheetExtras {
-  worker?: { full_name: string; email?: string | null } | null;
+  worker?: {
+    id: string;
+    full_name: string;
+    email: string | null;
+    external_ref: string | null;
+  } | null;
   project?: ProjectSummaryDTO | null;
   entries?: WorkEntryRow[];
 }
@@ -137,6 +144,7 @@ export function toWorkSheetDTO(row: WorkSheetRow, extras: WorkSheetExtras = {}):
     notes: row.notes,
     created_at: row.createdAt,
     updated_at: row.updatedAt,
+    submitted_at: row.submittedAt,
   };
   if (extras.worker !== undefined) dto.worker = extras.worker;
   if (extras.project !== undefined) dto.project = extras.project;

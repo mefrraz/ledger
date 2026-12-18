@@ -3,7 +3,7 @@ import type { WorkEntry } from "@/lib/types";
 /**
  * Calcula o total de minutos a partir de uma lista de entradas de trabalho.
  */
-export function calcMinutes(entries: WorkEntry[]): number {
+export function calcMinutes(entries: { start_time?: string | null; end_time?: string | null }[]): number {
   return entries.reduce((sum, entry) => {
     if (entry.start_time && entry.end_time) {
       const [sh, sm] = entry.start_time.split(":").map(Number);
@@ -12,6 +12,14 @@ export function calcMinutes(entries: WorkEntry[]): number {
     }
     return sum;
   }, 0);
+}
+
+/**
+ * Total de horas de uma folha: soma das entradas em horas (minutos / 60),
+ * arredondado a 2 casas decimais; 0 se não houver entradas (ou horas válidas).
+ */
+export function calcHours(entries: { start_time?: string | null; end_time?: string | null }[]): number {
+  return Math.round((Math.max(0, calcMinutes(entries)) / 60) * 100) / 100;
 }
 
 /**

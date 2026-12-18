@@ -417,15 +417,20 @@ O `url` é sempre devolvido ao chamador admin (fallback para copiar) e o token n
 ### Listar folhas
 
 ```http
-GET /api/v1/folhas?week_start=2026-01-05&status=submitted
+GET /api/v1/folhas?status=submitted&limit=50&since=2026-12-01T00:00:00.000Z
 ```
 
-Parâmetros (opcionais):
+Requer API key (`Authorization: Bearer <chave>`); a chave `read` pode ler. No modo local, parâmetros opcionais:
 
-- `week_start`: segunda-feira da semana (`YYYY-MM-DD`)
-- `status`: `draft`, `submitted` ou `reviewed`
+- `status`: `draft`, `submitted` ou `reviewed` (o DSH usa `submitted` e `reviewed` em pedidos separados). Valor inválido: `400` (`VALIDATION`).
+- `week_start`: segunda-feira da semana (`YYYY-MM-DD`). Formato/data inválidos: `400`.
+- `since`: data/hora ISO 8601 (ex.: `2026-12-01T00:00:00.000Z` ou `2026-12-01`). Devolve folhas cuja data efetiva `COALESCE(submitted_at, updated_at, created_at)` seja `>= since`. Valor inválido: `400`.
+- `limit`: inteiro entre 1 e 200 (por omissão `100`; valores acima de 200 são limitados a 200). Valor inválido: `400`.
+- `offset`: inteiro `>= 0` (por omissão `0`). Valor inválido: `400`.
 
-Resposta:
+Ordenação: mais recente primeiro por `COALESCE(submitted_at, updated_at, created_at) DESC` (desempate por `created_at DESC` e `id DESC`).
+
+Resposta (v10.8; campos atuais preservados e novos campos aditivos):
 
 ```json
 {
@@ -435,14 +440,41 @@ Resposta:
       "worker_id": "uuid",
       "week_start": "2026-01-05",
       "week_end": "2026-01-10",
-      "client": "...",
-      "work_number": "...",
+      "client": "Cliente Um",
+      "work_number": "OB-1",
       "status": "submitted",
-      "worker": { "full_name": "...", "email": "..." }
+      "created_at": "2026-01-04T09:00:00.000Z",
+      "submitted_at": "2026-01-05T10:15:00.000Z",
+      "updated_at": "2026-01-05T10:15:00.000Z",
+      "hours": 38.5,
+      "worker": {
+        "id": "uuid",
+        "full_name": "João Silva",
+        "email": "joao.pessoal@example.com",
+        "external_ref": "EQX-0001"
+      },
+      "project": {
+        "id": "uuid-obra",
+        "name": "Obra A",
+        "client_id": "uuid-cliente",
+        "client_name": "Cliente Um"
+      }
     }
   ]
 }
 ```
+
+| Campo | Descrição |
+|---|---|
+| `submitted_at` | Data/hora da submissão (`work_sheets.submitted_at`); `null` em rascunhos. Mantém-se em edições de folhas já submetidas e ao validar (`reviewed`); é preenchida no backfill das folhas existentes com `COALESCE(updated_at, created_at)`. |
+| `updated_at` | Data/hora da última atualização da folha. |
+| `hours` | Total numérico de horas da folha: soma das entradas (`start_time`/`end_time`) em minutos dividida por 60, arredondada a 2 casas; `0` se não houver entradas. Ex.: `38.5`. |
+| `worker` | `id`, `full_name`, `email` e `external_ref` (para mapear para `employee.eqx_id` no DSH); `external_ref` pode ser `null`. |
+| `project` | `id`, `name`, `client_id` e `client_name`; `null` quando a folha não tem obra (`project_id` nulo). |
+
+A lista não devolve `notes`, `work_entries` nem assinaturas/observações das entradas; para o detalhe completo usar `GET /api/v1/folhas/:id`.
+
+No modo cloud legado a rota mantém a resposta anterior (sem `submitted_at`, `hours`, `external_ref` nem `project`); os filtros `status`, `week_start`, `limit`, `offset` e `since` (aproximado por `updated_at`) são aceites e validados. A página `/hr/folhas/[id]` é exclusiva do modo local.
 
 ### Detalhe de uma folha
 
@@ -450,7 +482,7 @@ Resposta:
 GET /api/v1/folhas/:id
 ```
 
-Resposta: a folha completa com `work_entries` (entradas diárias, turnos e horas).
+Resposta: a folha completa com `work_entries` (entradas diárias, turnos e horas), `worker` (incluindo `id` e `external_ref`) e `project` (incluindo `client_id`/`client_name`). Inclui `submitted_at`; os restantes campos mantêm-se.
 
 ### Listar clientes
 
@@ -558,6 +590,10 @@ curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
 curl -X DELETE -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
   -H "X-Admin-Delete-Password: $ADMIN_DELETE_PASSWORD" \
   http://localhost:3000/api/v1/trabalhadores/UUID
+
+# Listar folhas submetidas recentes (formato DSH v10.8: submitted_at/hours/external_ref)
+curl -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  "http://localhost:3000/api/v1/folhas?status=submitted&limit=50&since=2026-12-01T00:00:00.000Z"
 
 # Validar uma folha
 curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \

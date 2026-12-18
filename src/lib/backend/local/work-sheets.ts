@@ -9,7 +9,7 @@
  * - notificações de submissão são geradas por triggers na BD (on_sheet_inserted
  *   / on_sheet_submitted), tal como no Supabase.
  */
-import { and, asc, desc, eq, gte, inArray, isNull, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { Database } from "@/lib/db";
 import {
   clients,
@@ -191,7 +191,14 @@ async function projectSummary(db: DbExecutor, projectId: string | null): Promise
 
 async function attachSheetExtras(
   db: DbExecutor,
-  rows: { sheet: WorkSheetRow; workerName?: string | null; workerEmail?: string | null; project?: typeof projects.$inferSelect | null; clientName?: string | null }[],
+  rows: {
+    sheet: WorkSheetRow;
+    workerName?: string | null;
+    workerEmail?: string | null;
+    workerExternalRef?: string | null;
+    project?: typeof projects.$inferSelect | null;
+    clientName?: string | null;
+  }[],
   options: { include_entries?: boolean; include_worker?: boolean; include_project?: boolean }
 ): Promise<WorkSheetDTO[]> {
   let entriesBySheet = new Map<string, WorkEntryRow[]>();
@@ -211,7 +218,14 @@ async function attachSheetExtras(
   return rows.map((r) => {
     const extras: Parameters<typeof toWorkSheetDTO>[1] = {};
     if (options.include_worker) {
-      extras.worker = r.workerName ? { full_name: r.workerName, email: r.workerEmail ?? null } : null;
+      extras.worker = r.workerName
+        ? {
+            id: r.sheet.workerId,
+            full_name: r.workerName,
+            email: r.workerEmail ?? null,
+            external_ref: r.workerExternalRef ?? null,
+          }
+        : null;
     }
     if (options.include_project) {
       extras.project = r.project
@@ -229,6 +243,7 @@ function sheetSelect(db: DbExecutor) {
       sheet: workSheets,
       workerName: profiles.fullName,
       workerEmail: profiles.email,
+      workerExternalRef: profiles.externalRef,
       project: projects,
       clientName: clients.name,
     })
@@ -256,6 +271,18 @@ export async function listWorkSheets(
   if (filter.week_start_from) requireDate(filter.week_start_from, "week_start_from");
   if (filter.week_start_to) requireDate(filter.week_start_to, "week_start_to");
   if (filter.status) validateStatus(filter.status);
+  let since: Date | null = null;
+  if (filter.since !== undefined && filter.since !== "") {
+    const parsed = new Date(filter.since.trim());
+    if (typeof filter.since !== "string" || Number.isNaN(parsed.getTime())) {
+      throw new ValidationError("Parâmetro since inválido (ISO 8601 esperado).");
+    }
+    since = parsed;
+  }
+  const offset = filter.offset ?? 0;
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new ValidationError("Parâmetro offset inválido (inteiro >= 0 esperado).");
+  }
 
   const conditions = [];
   if (workerFilter) conditions.push(eq(workSheets.workerId, workerFilter));
@@ -264,14 +291,25 @@ export async function listWorkSheets(
   if (filter.week_start_from) conditions.push(gte(workSheets.weekStart, filter.week_start_from));
   if (filter.week_start_to) conditions.push(lte(workSheets.weekStart, filter.week_start_to));
   if (filter.status) conditions.push(eq(workSheets.status, filter.status));
+  if (since) {
+    conditions.push(
+      gte(sql`COALESCE(${workSheets.submittedAt}, ${workSheets.updatedAt}, ${workSheets.createdAt})`, since)
+    );
+  }
 
-  const orderColumn = filter.order_by === "created_at" ? workSheets.createdAt : workSheets.weekStart;
+  const orderExpr =
+    filter.order_by === "created_at"
+      ? workSheets.createdAt
+      : filter.order_by === "submitted_at"
+        ? sql`COALESCE(${workSheets.submittedAt}, ${workSheets.updatedAt}, ${workSheets.createdAt})`
+        : workSheets.weekStart;
   const orderDir = filter.order_dir === "asc" ? asc : desc;
   const limit = Math.min(Math.max(1, filter.limit ?? 500), 2000);
 
   const rows = await sheetSelect(db)
     .where(conditions.length ? and(...conditions) : undefined)
-    .orderBy(orderDir(orderColumn), desc(workSheets.createdAt))
+    .orderBy(orderDir(orderExpr), desc(workSheets.createdAt), desc(workSheets.id))
+    .offset(offset)
     .limit(limit);
 
   return attachSheetExtras(db, rows, {
@@ -435,6 +473,7 @@ async function createSheetInternal(
         workNumber,
         projectId,
         status,
+        submittedAt: status === "submitted" ? new Date() : null,
         notes: input.notes ?? null,
       })
       .returning();
@@ -509,6 +548,17 @@ async function updateSheetInternal(
     updates.status = nextStatus;
   }
   if (patch.notes !== undefined) updates.notes = patch.notes;
+
+  // v10.8: `submitted_at` preenche-se na transição para `submitted` e mantém-se
+  // em edições subsequentes/submissões repetidas e em `reviewed`. Se a folha
+  // voltar a rascunho, limpa-se para que uma nova submissão registe nova data.
+  if (nextStatus === "submitted") {
+    if (!existing.submittedAt) {
+      updates.submittedAt = new Date();
+    }
+  } else if (nextStatus === "draft" && existing.submittedAt) {
+    updates.submittedAt = null;
+  }
 
   assertSubmitRequirements({
     status: nextStatus as SheetStatus | null,
@@ -722,4 +772,3 @@ export async function listWorkSheetsByIds(db: DbExecutor, ids: string[]): Promis
   if (ids.length === 0) return [];
   return db.select().from(workSheets).where(inArray(workSheets.id, ids));
 }
-

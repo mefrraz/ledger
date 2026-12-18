@@ -198,11 +198,11 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
     ]);
 
     const migrations = await conn.pool.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations");
-    expect(migrations.rows[0].n).toBe(4);
+    expect(migrations.rows[0].n).toBe(5);
     // Terceira execução: idempotente.
     await migrate(db, { migrationsFolder: path.resolve(process.cwd(), "drizzle") });
     const migrationsAfter = await conn.pool.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations");
-    expect(migrationsAfter.rows[0].n).toBe(4);
+    expect(migrationsAfter.rows[0].n).toBe(5);
 
     const triggers = await conn.pool.query<{ tgname: string }>(
       "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname"

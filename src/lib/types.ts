@@ -30,6 +30,8 @@ export interface WorkSheet {
   entries: WorkEntry[];
   created_at?: string;
   updated_at?: string;
+  /** Data/hora da submissão (v10.8); null/ausente em rascunhos. */
+  submitted_at?: string | null;
   worker?: { full_name: string };
   project?: { name: string };
   work_entries?: WorkEntry[];

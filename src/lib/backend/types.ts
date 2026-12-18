@@ -169,6 +169,9 @@ export interface ProjectSummaryDTO {
   id: string;
   name: string;
   number: string | null;
+  /** Cliente da obra (v10.8; aditivo). */
+  client_id?: string | null;
+  client_name?: string | null;
   client?: { name: string } | null;
 }
 
@@ -202,7 +205,14 @@ export interface WorkSheetDTO {
   notes: string | null;
   created_at: Date | null;
   updated_at: Date | null;
-  worker?: { full_name: string; email?: string | null } | null;
+  /** Data/hora da submissão (v10.8); null em rascunhos. */
+  submitted_at: Date | null;
+  worker?: {
+    id: string;
+    full_name: string;
+    email: string | null;
+    external_ref: string | null;
+  } | null;
   project?: ProjectSummaryDTO | null;
   work_entries?: WorkEntryDTO[];
 }
@@ -429,11 +439,14 @@ export interface ListWorkSheetsFilter {
   week_start_from?: string;
   week_start_to?: string;
   status?: SheetStatus;
+  /** Filtra por COALESCE(submitted_at, updated_at, created_at) >= since (ISO 8601). */
+  since?: string;
   include_entries?: boolean;
   include_worker?: boolean;
   include_project?: boolean;
-  order_by?: "week_start" | "created_at";
+  order_by?: "week_start" | "created_at" | "submitted_at";
   order_dir?: "asc" | "desc";
+  offset?: number;
   limit?: number;
 }
 

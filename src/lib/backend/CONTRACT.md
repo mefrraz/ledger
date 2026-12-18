@@ -42,7 +42,7 @@ Nota de compatibilidade cloud: o codigo cloud existente nao le `DATA_BACKEND`; c
 
 ## 2. Base de dados local (Drizzle)
 
-Ficheiros: `src/lib/db/schema.ts`, `src/lib/db/index.ts`, `src/lib/db/errors.ts`, `drizzle.config.ts`, `drizzle/0000_init_local.sql`, `drizzle/0001_triggers.sql`, `drizzle/0002_email_automation_settings.sql`, `drizzle/0003_account_security_audit_email.sql`, `drizzle/meta/*`.
+Ficheiros: `src/lib/db/schema.ts`, `src/lib/db/index.ts`, `src/lib/db/errors.ts`, `drizzle.config.ts`, `drizzle/0000_init_local.sql`, `drizzle/0001_triggers.sql`, `drizzle/0002_email_automation_settings.sql`, `drizzle/0003_account_security_audit_email.sql`, `drizzle/0004_work_sheets_submitted_at.sql`, `drizzle/meta/*`.
 
 - 19 tabelas: `users`, `profiles`, `password_reset_tokens`, `user_sessions`, `email_verification_tokens`, `audit_log`, `email_log`, `clients`, `projects`, `work_sheets`, `work_entries`, `worker_projects`, `notifications`, `invites`, `invite_tokens`, `api_keys`, `weekly_email_log`, `email_automation_settings`, `rubricas`.
 - **`email_automation_settings`**: singleton (`id = 1`), `enabled`, `cron_schedule` (5 campos, 1..100 chars), `updated_at`, `updated_by` -> `profiles`, `last_run_at`, `last_run_status` (`running`/`success`/`partial`/`error`/`skipped`), `last_run_detail`, `last_run_mode` (`scheduled`/`manual`), `last_scheduled_slot` (dedupe do minuto local). Criada vazia; sem linha, a app usa o fallback `CRON_SCHEDULE`.
@@ -57,7 +57,7 @@ Ficheiros: `src/lib/db/schema.ts`, `src/lib/db/index.ts`, `src/lib/db/errors.ts`
 - **`password_reset_tokens`**: `user_id`, `token_hash` (SHA-256 hex, unico), `expires_at` (1 hora), `used_at` (uso unico), `created_at`.
 - **`invite_tokens`**: `email`, `full_name`, `token` (SHA-256 hex do token entregue ao utilizador, unico), `created_by` -> `users`, `used_at`, `expires_at` (7 dias), `created_at`. **O token em claro nunca e' guardado.**
 - **`invites`**: `code` unico, `label`, `expires_at`, `created_by`/`used_by` -> `profiles`, `role` (`worker` | `admin`), `requires_approval`, `project_ids` `uuid[]`, `used_at`.
-- **`work_sheets`**: `worker_id` -> `profiles` CASCADE; `project_id` -> `projects` SET NULL; `status` (`draft` | `submitted` | `reviewed`, default `draft`, nullable como no Supabase); unique `work_sheets_worker_week_project_unique (worker_id, week_start, project_id)` (v10.0; `project_id NULL` continua distinto, como no Supabase); indices `(worker_id, week_start)`, `status`, `project_id`, `week_start`.
+- **`work_sheets`**: `worker_id` -> `profiles` CASCADE; `project_id` -> `projects` SET NULL; `status` (`draft` | `submitted` | `reviewed`, default `draft`, nullable como no Supabase); `submitted_at` (v10.8; `timestamptz` nullable, preenchida na submissao e no backfill `COALESCE(updated_at, created_at)` das folhas `submitted`/`reviewed`; mantida em edicoes/`reviewed` e limpa se voltar a `draft`); unique `work_sheets_worker_week_project_unique (worker_id, week_start, project_id)` (v10.0; `project_id NULL` continua distinto, como no Supabase); indices `(worker_id, week_start)`, `status`, `project_id`, `week_start`.
 - **`work_entries`**: `sheet_id` -> `work_sheets` CASCADE; checks de `day`, `work_type`, `shift`; `signature` e `signature_url`; `start_time`/`end_time` (time); `date` (date string `YYYY-MM-DD`).
 - **`worker_projects`**: PK `(worker_id, project_id)`, `status` (`pending` | `approved`), FKs para `profiles`/`projects` CASCADE.
 - **`notifications`**: `type`, `message`, `worker_id` -> `profiles` SET NULL, `sheet_id` -> `work_sheets` SET NULL, `read`, `emailed_at`, `created_at`.
@@ -65,7 +65,7 @@ Ficheiros: `src/lib/db/schema.ts`, `src/lib/db/index.ts`, `src/lib/db/errors.ts`
 - **`weekly_email_log`**: unique `(worker_id, week_start, email_type)` com `email_type` (`reminder` | `stats` | `reminder_friday`), `worker_id` -> `profiles` CASCADE.
 - **`rubricas`** (metadados de ficheiros de assinatura): `bucket` (default `rubricas`), `path` (relativo ao bucket, `<ownerId>/<uuid>.<ext>`), `owner_id` -> `profiles` SET NULL, `mime_type`, `size_bytes`, `is_public` (default `false`), unique `(bucket, path)`.
 - **Triggers** (`0001_triggers.sql`): `updated_at` automatico em `users`, `profiles`, `clients`, `projects`, `work_sheets`, `work_entries`; `on_sheet_inserted` e `on_sheet_submitted` criam a notificacao `sheet_submitted` (equivalente aos triggers do Supabase). Nao ha `pg_net`/trigger de email: o envio e' feito pelo cron (secao 7).
-- **Migracoes**: geradas com Drizzle (`drizzle-kit generate`) e complementadas com triggers. `npm run db:migrate` usa o migrator da Drizzle e `drizzle.__drizzle_migrations`: correr N vezes e' idempotente (testado 3x em BD vazia). `npm run db:generate` (dev) gera novas migracoes a partir do schema.
+- **Migracoes**: geradas com Drizzle (`drizzle-kit generate`) e complementadas com triggers/backfills. `npm run db:migrate` usa o migrator da Drizzle e `drizzle.__drizzle_migrations`: correr N vezes e' idempotente (testado 3x em BD vazia). `npm run db:generate` (dev) gera novas migracoes a partir do schema. A `0004` suspende o trigger `work_sheets_updated_at` durante o backfill de `submitted_at` para preservar `updated_at`.
 - **Ligacao**: `getDb()` (singleton lazy), `getDbConnection()`, `closeDb()`, `pingDatabase()`, `createDatabase(url)` para testes/scripts. `getDb()` so funciona com `DATA_BACKEND=local`.
 
 ### Scripts (`scripts/`, Node 20+, `.mjs`, sem tsx)
@@ -202,7 +202,7 @@ Todas recebem `actor` como primeiro argumento (exceto `authenticateApiKey`, `che
 - `listPendingProjectRequests(actor)` (admin/RH/API key admin/system)
 
 **Folhas e entradas**
-- `listWorkSheets(actor, {worker_id?, project_id?, week_start?, week_start_from?, week_start_to?, status?, include_entries?, include_worker?, include_project?, order_by?: "week_start"|"created_at", order_dir?, limit?})` (default: `week_start desc`, limite 500, max 2000; worker forca `worker_id`)
+- `listWorkSheets(actor, {worker_id?, project_id?, week_start?, week_start_from?, week_start_to?, status?, since?, include_entries?, include_worker?, include_project?, order_by?: "week_start"|"created_at"|"submitted_at", order_dir?, offset?, limit?})` (default: `week_start desc`, limite 500, max 2000; worker forca `worker_id`; `since` filtra por `COALESCE(submitted_at, updated_at, created_at) >= since`; `order_by: "submitted_at"` ordena pela mesma expressao; `offset` default 0)
 - `getWorkSheet(actor, id, {include_entries?, include_worker?, include_project?})` (default true nos tres)
 - `getWorkSheetByKey(actor, {worker_id, week_start, project_id}, {include_entries?})` -> DTO ou null
 - `createWorkSheet(actor, {worker_id?, week_start, week_end, client?, work_number?, project_id?, status?, notes?, entries?})` -> DTO com entradas/worker/project. Submeter exige `project_id`, `client` e `work_number`; worker exige obra aprovada; worker nao pode `reviewed`.
@@ -213,7 +213,7 @@ Todas recebem `actor` como primeiro argumento (exceto `authenticateApiKey`, `che
 - `listWorkEntries(actor, sheet_id)` (ordem: dia 2a..sabado, manha antes de tarde)
 - `upsertWorkEntries(actor, sheet_id, entries)` (id -> update; sem id -> insert; devolve todas as entradas da folha)
 - `deleteWorkEntry(actor, id)`
-- `WorkSheetDTO`: `{...colunas, worker?, project?, work_entries?}`; `project` = `{id, name, number, client?}`.
+- `WorkSheetDTO`: `{...colunas, submitted_at, worker?, project?, work_entries?}`; `worker` = `{id, full_name, email, external_ref}`; `project` = `{id, name, number, client_id, client_name, client?}` (v10.8; campos aditivos).
 
 **Notificacoes**
 - `listNotifications(actor, {unread_only?, unsent_only?, order?: "asc"|"desc", limit?})` (default desc, 100; worker negado; API key read permitida)
@@ -372,7 +372,7 @@ Ficheiros ainda com Supabase (63): ver lista na secao 9. Para cada um, substitui
 | `api/v1/clientes/route.ts` | `clients.select` | `getApiKeyActor`; `B.listClients(actor)`. |
 | `api/v1/obras/route.ts` | `projects.select` | `getApiKeyActor`; `B.listProjects(actor, {include_client:true})`. |
 | `api/v1/trabalhadores/route.ts` | `profiles.select` | `getApiKeyActor`; `B.listProfiles(actor)`. |
-| `api/v1/folhas/route.ts` | `work_sheets.select` com join worker | `getApiKeyActor`; `B.listWorkSheets(actor, {week_start, status, include_worker:true, limit:200})`. |
+| `api/v1/folhas/route.ts` | `work_sheets.select` com join worker | v10.8: `authenticateApiV1` (read/admin); valida `status`/`week_start`/`since`/`limit`/`offset`; `B.listWorkSheets(actor, {status, week_start, since, include_entries:true, include_worker:true, include_project:true, order_by:"submitted_at", order_dir:"desc", offset, limit})` (default 100, max 200); resposta aditiva com `submitted_at`, `updated_at`, `hours` (`calcHours`), `worker` (id/email/external_ref) e `project` (client_id/client_name); sem notas/entradas/assinaturas. Cloud mantem resposta anterior (filtros validados; `since` por `updated_at`). |
 | `api/v1/folhas/[id]/route.ts` | `work_sheets.select` + entries | `getApiKeyActor`; `B.getWorkSheet(actor, id, {include_entries:true, include_worker:true, include_project:true})` (404 se `NotFoundError`). |
 | `api/v1/folhas/[id]/validar/route.ts` | `work_sheets.update` | `getApiKeyActor`; `B.validateWorkSheet(actor, id)` (API key read -> 403). |
 | `api/v1/folhas/[id]/exportar/route.ts` | `work_sheets.select` | `getApiKeyActor`; `B.getWorkSheet`; helper de exportacao (reutilizar o do `export-sheet`). |
@@ -393,6 +393,7 @@ Padrao: `const user = await requireUser()` (ou `getCurrentUser` + redirect) e `B
 | `app/hr/projects/[project]/page.tsx` | `projects` + client, `work_sheets` + entries + worker, `worker_projects`, `clients` | `B.getProject(A,pid)`, `B.listWorkSheets(A,{project_id:pid, include_entries:true, include_worker:true, limit:500})`, `B.listWorkerProjects(A,{project_id:pid})`, `B.listClients(A)` |
 | `app/hr/projects/requests/page.tsx` | `worker_projects` pending + join worker/project | `B.listPendingProjectRequests(A)` |
 | `app/hr/users/[id]/page.tsx` | `profiles.single`, `work_sheets` + entries | `B.getProfile(A,id)`; `B.listWorkSheets(A,{worker_id:id, include_entries:true, limit:52})`; `notFound()` em `NotFoundError` |
+| `app/hr/folhas/[id]/page.tsx` (v10.8) | novo | `requireAdminPage`; `B.getWorkSheet(A, id, {include_entries:true, include_worker:true, include_project:true})`; `notFound()` em `NotFoundError`/`ValidationError`; leitura apenas, link para `/hr/users/<worker_id>`; cloud -> `notFound()`. |
 | `app/hr/notifications/page.tsx` | `notifications.select` | `B.listNotifications(A)` |
 | `app/hr/invites/page.tsx` | `invites`, `projects` | `B.listInvites(A)`, `B.listProjects(A)` |
 | `app/hr/emails/page.tsx` | `profiles`, `worker_projects` | `B.listProfiles(A,{role:"worker"})`, `B.listWorkerProjects(A)` |

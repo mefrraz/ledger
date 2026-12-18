@@ -8,7 +8,7 @@ Plataforma de gestão de folhas de serviço semanais, preparada para instalaçã
 
 A aplicação é genérica e **white-label**: a marca (nome, logótipo, favicon e cores) é definida por variáveis de ambiente e ficheiros em `public/`. O repositório é entregue com a marca neutra **Ledger**, sem referências a empresas, domínios ou serviços externos.
 
-**Versão atual:** v10.7 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
+**Versão atual:** v10.8 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
 
 > **Método oficial de instalação:** Docker Compose. Ver o guia completo em [`docs/LOCAL.md`](docs/LOCAL.md).
 
@@ -107,6 +107,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Ações em massa | Atribuir obra, eliminar e enviar emails |
 | Convites de acesso | Códigos com prazo, permissões e obras associadas |
 | Validação em massa | Validar várias folhas de uma vez |
+| Deep link da folha | `/hr/folhas/[id]` (admin/RH): trabalhador, semana, horas, estado, empresa/obra, entradas e link para a ficha do trabalhador; leitura apenas, 404 para inexistente, sem acesso a workers |
 | Obras e clientes | CRUD completo |
 | Emails | Templates, envio em massa e lembretes |
 | Registo de emails | Tentativas de envio (`sent`/`failed`/`skipped`), provider, erro seguro e ator/contexto em `/hr/emails/log` |
@@ -118,6 +119,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Funcionalidade | Descrição |
 |---|---|
 | API REST | `/api/v1` para trabalhadores, folhas, clientes, obras e validação |
+| Folhas na API (v10.8) | `GET /api/v1/folhas` com `submitted_at`, `updated_at`, `hours`, `worker.external_ref` e `project` (`client_id`/`client_name`); filtros `status`, `week_start`, `since`, `limit` (máx. 200) e `offset`; resposta mais recente primeiro |
 | Administração de colaboradores | `POST`/`PATCH`/`DELETE /api/v1/trabalhadores`, `resend-invite`, `reset-password`, `invite-link`, `obras`; chave `admin` |
 | Contas e obras | Criar conta (email pode ser diferente do email de RH), alterar email (marca não verificado e envia verificação), desativar/reativar, reenviar convite, reset, verificar email (`verify-email`), atribuir obras; `external_ref` único para ligar a sistemas externos |
 | Estado da conta | `GET /api/v1/trabalhadores`, `?external_ref=` e `/:id` expõem `onboarded`, `last_login_at`, `invite_status` (`ativo`/`pendente`/`expirado`/`usado`/`sem_convite`), `last_invite_at`, `email_verified_at` e `created_at` sem quebrar campos atuais |
@@ -300,6 +302,16 @@ docs/
 
 ## Versão e estado
 
+### v10.8 (18/12/2026)
+
+- **Submissão com data própria**: `work_sheets.submitted_at` (`timestamptz`, migração `0004`) é preenchida quando a folha passa a `submitted` (worker e backend), mantém-se em edições de folhas já submetidas e ao validar (`reviewed`) e é limpa se a folha voltar a rascunho; folhas existentes `submitted`/`reviewed` recebem `COALESCE(updated_at, created_at)` no backfill, sem alterar `updated_at`. Exposta no DTO (`submitted_at`) em `listWorkSheets`/`getWorkSheet`.
+- **API `/api/v1/folhas` (lado Ledger para o DSH)**: resposta aditiva com `submitted_at`, `updated_at`, `hours` (soma das entradas, minutos/60, 2 casas), `worker` (`id`, `full_name`, `email`, `external_ref`) e `project` (`id`, `name`, `client_id`, `client_name`); `client`, `work_number` e `status` mantêm-se; sem notas, assinaturas nem entradas na lista. Filtros `status`, `week_start`, `since` (ISO; `COALESCE(submitted_at, updated_at, created_at) >= since`), `limit` (por omissão 100, máximo 200) e `offset`; ordenação mais recente primeiro; `status`/`since`/`week_start`/`limit`/`offset` inválidos devolvem `400`; chave `read` pode ler. O ramo cloud legado mantém a resposta anterior.
+- **Deep link admin**: página `/hr/folhas/[id]` (admin/RH, leitura apenas) com trabalhador, semana, horas, estado, empresa/obra, entradas (dia, turno, horário, descrição, obra) e link para `/hr/users/<worker_id>`; `404` para folha inexistente ou id inválido; worker é redirecionado para `/worker/dashboard` e sem sessão para `/auth/login`. É o destino do link `https://eqx.duckdns.org/hr/folhas/<sheet_id>` gerado pelo DSH.
+- **Migração**: `drizzle/0004_work_sheets_submitted_at.sql` (coluna + backfill). Em produção ainda não aplicada nesta fase; o deploy é feito no fim com confirmação.
+- **Testes**: 154 testes (17 ficheiros), incluindo novos testes de integração em Postgres 16 descartável para a migração/backfill 0004, `submitted_at` no backend, contrato/filtros/validações da API e render/404 da página; `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` e smoke HTTP local com BD/servidor temporários.
+
+**Fora do âmbito v10.8:** paridade do modo cloud para os novos campos da API e para a página `/hr/folhas/[id]`; ações de edição/validação novas na página de detalhe (continuam no dashboard e na folha do trabalhador); alterações ao fluxo de submissão do trabalhador (apenas regista `submitted_at`).
+
 ### v10.7 (18/12/2026)
 
 - **Estado da conta na API**: `GET /api/v1/trabalhadores` (lista, `?external_ref=` e `/:id`) expõe `onboarded`, `last_login_at`, `invite_status`, `last_invite_at` e `email_verified_at`, mantendo os campos atuais; `last_login_at` é atualizado no login.
@@ -327,6 +339,9 @@ docs/
 
 ### O que falta
 
+- **Folhas v10.8 no modo cloud**: `submitted_at`, `hours`, `worker.external_ref` e `project` (com `client_id`/`client_name`) na lista e a página `/hr/folhas/[id]` existem apenas no modo local; o ramo cloud legado mantém a resposta anterior e a página responde 404. Sem validação contra Supabase real.
+- **Mapeamento de folhas no DSH**: o DSH liga `worker.external_ref` a `employee.eqx_id`; folhas de trabalhadores sem `external_ref` aparecem sem ficha de colaborador associada. A associação continua a ser feita no admin de colaboradores (nunca por email).
+- **`since` nas folhas**: compara com `COALESCE(submitted_at, updated_at, created_at)`; como `submitted_at` é mantida ao validar, uma folha antiga validada agora só é devolvida se a data de submissão estiver dentro da janela pedida.
 - **Remetente `rh@eqx.pt`**: o envio pelo Gmail usa o endereço Gmail no `From` por causa do DMARC de eqx.pt; para mostrar `rh@eqx.pt` é preciso SMTP autenticado de `mail.eqx.pt` (password da caixa), "Send through your own mail server" no Gmail, ou ajuste de SPF/DKIM/DMARC. A v10.7 permite `EMAIL_REPLY_TO=rh@eqx.pt` e suporta `EMAIL_FROM` com `rh@eqx.pt` quando `EMAIL_TRANSPORT=smtp` aponta para `mail.eqx.pt`; as credenciais continuam a ser configuradas no `.env`. Ver `GUIA-SMTP-LEDGER.md` na instalação.
 - **2FA/TOTP/passkeys e SSO**: fora do âmbito v10.7; ficam para fase posterior.
 - **Verificação de email como bloqueio**: v10.7 expõe estado/aviso e reenvio; não bloqueia login nem folhas. Funcionalidades sensíveis podem exigir email verificado numa fase futura.
