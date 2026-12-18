@@ -186,12 +186,12 @@ Todas recebem `actor` como primeiro argumento (exceto `authenticateApiKey`, `che
 - `adminSetPassword(actor, id, newPassword)` (bump `token_version`, invalida reset tokens)
 
 **Clientes**
-- `listClients(actor, {include_project_count?: boolean})` -> `ClientDTO[]` com `projects: [{count}]` quando incluido (worker: so clientes de obras aprovadas)
-- `getClient(actor, id)`, `createClient(actor, {name, logo_url?})`, `updateClient(actor, id, patch)`, `deleteClient(actor, id)` (obras ficam com `client_id = NULL`)
+- `listClients(actor, {include_project_count?, q?, sort?: "name"|"created_at"|"updated_at", order?})` -> `ClientDTO[]` com `projects: [{count}]` quando incluido (worker: so clientes de obras aprovadas); `q` pesquisa o nome sem acentos nem maiusculas; ordenacao por omissao `name asc` (logica `pt`)
+- `getClient(actor, id, {include_project_count?})`, `createClient(actor, {name, logo_url?})`, `updateClient(actor, id, patch)`, `deleteClient(actor, id)` (v10.10: nome obrigatorio e unico sem distinguir maiusculas/minusculas, validado em transacao com advisory lock; `logo_url` aceita URL `http(s)` ou caminho local `/...`, max. 2048; `deleteClient` bloqueia com `ConflictError` (409) se o cliente tiver obras e nunca desassocia obras)
 
 **Obras**
-- `listProjects(actor, {client_id?, worker_id?, status?, include_client?})` (worker: forca `worker_id` e `status=approved`; admin pode filtrar por `worker_id`/`status`)
-- `getProject(actor, id)` (worker so se tiver atribuicao), `createProject`, `updateProject`, `deleteProject` (remove `worker_projects`; folhas ficam com `project_id = NULL`)
+- `listProjects(actor, {client_id?, worker_id?, status?, include_client?, include_sheet_count?, q?, sort?: "name"|"number"|"created_at"|"updated_at", order?})` (worker: forca `worker_id` e `status=approved`; admin pode filtrar por `worker_id`/`status`); `include_sheet_count` acrescenta `sheets_count`; `q` pesquisa nome/numero da obra e nome do cliente; ordenacao por omissao `name asc`
+- `getProject(actor, id, {include_sheet_count?})` (worker so se tiver atribuicao), `createProject`, `updateProject`, `deleteProject` (v10.10: bloqueia com `ConflictError` (409) se houver `work_sheets` ou `worker_projects`; nao remove atribuicoes nem altera folhas)
 - `ProjectDTO` inclui `client?: {name} | null`
 
 **Atribuicoes**
@@ -343,8 +343,8 @@ Ficheiros ainda com Supabase (63): ver lista na secao 9. Para cada um, substitui
 | `.in("id", ids).eq("status","submitted")` | `B.validateWorkSheets(A, ids)` |
 | `profiles.update(data).eq("id", userId)` | `B.updateProfile(A, userId, data)` |
 | `adminUpdateUser` (Supabase Admin API): email/password | `B.updateProfile(A, userId, {email})` e `B.adminSetPassword(A, userId, password)` (ou `auth.changeOwnPassword`) |
-| `clients.insert/update/delete` | `B.createClient`, `B.updateClient`, `B.deleteClient` |
-| `projects.update({client_id:null})` + `clients.delete` | `B.deleteClient(A, id)` (faz o mesmo) |
+| `clients.insert/update/delete` | `B.createClient`, `B.updateClient`, `B.deleteClient` (v10.10: nome unico; delete bloqueado com obras) |
+| `projects.update({client_id:null})` + `clients.delete` | `B.deleteClient(A, id)` (v10.10: bloqueia com 409 se houver obras; ja nao desassocia) |
 | `projects.insert/update/delete` | `B.createProject`, `B.updateProject`, `B.deleteProject` |
 | `invites.insert/delete` | `B.createInvite`, `B.deleteInvite` |
 | `worker_projects.update(status approved)` | `B.setWorkerProjectStatus(A, workerId, projectId, "approved")` |
@@ -369,8 +369,8 @@ Ficheiros ainda com Supabase (63): ver lista na secao 9. Para cada um, substitui
 | `api/cron/notify-emails/route.ts` | Supabase + Gmail (cloud) | **Ja migrado**: branch local usa `runLocalCron`; o codigo cloud fica no mesmo ficheiro. |
 | `api/send-emails/route.ts` | `profiles.select`, Gmail | `S = requireRole("admin","hr")`; `B.listProfiles(S, {role:"worker"})`/`getProfile` para emails; `getEmailService().sendCustom`; `toHttpError`; placeholder vars. |
 | `api/export-sheet/[id]/route.ts` | `work_sheets.select`, `profiles.select`, Supabase auth | `S = requireUser()`; `B.getWorkSheet(S-as-actor, id, {...})` (ja aplica dono/admin); assinaturas via `getRubricaDataUrl(extractRubricaPathFromUrl(e.signature))`; `toHttpError`. |
-| `api/v1/clientes/route.ts` | `clients.select` | `getApiKeyActor`; `B.listClients(actor)`. |
-| `api/v1/obras/route.ts` | `projects.select` | `getApiKeyActor`; `B.listProjects(actor, {include_client:true})`. |
+| `api/v1/clientes/route.ts` + `clientes/[id]/route.ts` | `clients.select/insert/update/delete` | v10.10: `GET` (read/admin; `q`/`sort`/`order`/`projects_count`), `POST`/`PATCH`/`DELETE` (chave admin; validacao, unicidade, guarda de obras, auditoria) via `B.listClients`/`createClient`/`updateClient`/`deleteClient`; `no-store`; cloud `GET` inalterado e restantes `501`. |
+| `api/v1/obras/route.ts` + `obras/[id]/route.ts` | `projects.select/insert/update/delete` | v10.10: `GET` (read/admin; `q`/`client_id`/`sort`/`order`/`sheets_count`), `POST`/`PATCH`/`DELETE` (chave admin; `client_id` obrigatorio/valido, guarda de folhas/atribuicoes, auditoria) via `B.listProjects`/`createProject`/`updateProject`/`deleteProject`; `no-store`; cloud `GET` inalterado e restantes `501`. |
 | `api/v1/trabalhadores/route.ts` | `profiles.select` | `getApiKeyActor`; `B.listProfiles(actor)`. |
 | `api/v1/folhas/route.ts` | `work_sheets.select` com join worker | v10.8: `authenticateApiV1` (read/admin); valida `status`/`week_start`/`since`/`limit`/`offset`; `B.listWorkSheets(actor, {status, week_start, since, include_entries:true, include_worker:true, include_project:true, order_by:"submitted_at", order_dir:"desc", offset, limit})` (default 100, max 200); resposta aditiva com `submitted_at`, `updated_at`, `hours` (`calcHours`), `worker` (id/email/external_ref) e `project` (client_id/client_name); sem notas/entradas/assinaturas. Cloud mantem resposta anterior (filtros validados; `since` por `updated_at`). |
 | `api/v1/folhas/[id]/route.ts` | `work_sheets.select` + entries | `getApiKeyActor`; `B.getWorkSheet(actor, id, {include_entries:true, include_worker:true, include_project:true})` (404 se `NotFoundError`). |

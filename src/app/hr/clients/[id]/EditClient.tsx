@@ -22,7 +22,7 @@ export default function EditClient({ client }: { client: any }) {
   };
 
   const handleDelete = async () => {
-    if (!confirm(`Apagar o cliente "${client.name}"? As obras dele ficam sem cliente associado.`)) return;
+    if (!confirm(`Apagar o cliente "${client.name}"? Só é possível se não tiver obras associadas.`)) return;
     setSaving(true);
     const r = await deleteClient(client.id);
     if (r.error) { toast.error(r.error); setSaving(false); return; }

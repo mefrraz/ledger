@@ -163,6 +163,8 @@ export interface ProjectDTO {
   created_at: Date | null;
   updated_at: Date | null;
   client?: { name: string } | null;
+  /** Presente em listProjects/getProject quando `include_sheet_count` é pedido. */
+  sheets_count?: number;
 }
 
 export interface ProjectSummaryDTO {
@@ -361,6 +363,14 @@ export interface ClientInput {
   logo_url?: string | null;
 }
 
+export interface ListClientsFilter {
+  include_project_count?: boolean;
+  /** Pesquisa por nome (sem acentos nem maiúsculas). */
+  q?: string;
+  sort?: "name" | "created_at" | "updated_at";
+  order?: "asc" | "desc";
+}
+
 export interface ProjectInput {
   name: string;
   number?: string | null;
@@ -380,6 +390,12 @@ export interface ListProjectsFilter {
   worker_id?: string;
   status?: AssignmentStatus;
   include_client?: boolean;
+  /** Inclui `sheets_count` no DTO (contagem de folhas por obra). */
+  include_sheet_count?: boolean;
+  /** Pesquisa por nome/número da obra ou nome do cliente (sem acentos nem maiúsculas). */
+  q?: string;
+  sort?: "name" | "number" | "created_at" | "updated_at";
+  order?: "asc" | "desc";
 }
 
 export interface ListWorkerProjectsFilter {
@@ -541,15 +557,23 @@ export interface Backend {
   listInviteStates(actor: Actor, emails?: string[]): Promise<InviteStateDTO[]>;
 
   // Clientes
-  listClients(actor: Actor, options?: { include_project_count?: boolean }): Promise<ClientDTO[]>;
-  getClient(actor: Actor, id: string): Promise<ClientDTO>;
+  listClients(actor: Actor, options?: ListClientsFilter): Promise<ClientDTO[]>;
+  getClient(
+    actor: Actor,
+    id: string,
+    options?: { include_project_count?: boolean }
+  ): Promise<ClientDTO>;
   createClient(actor: Actor, input: ClientInput): Promise<ClientDTO>;
   updateClient(actor: Actor, id: string, patch: Partial<ClientInput>): Promise<ClientDTO>;
   deleteClient(actor: Actor, id: string): Promise<void>;
 
   // Obras
   listProjects(actor: Actor, filter?: ListProjectsFilter): Promise<ProjectDTO[]>;
-  getProject(actor: Actor, id: string): Promise<ProjectDTO>;
+  getProject(
+    actor: Actor,
+    id: string,
+    options?: { include_sheet_count?: boolean }
+  ): Promise<ProjectDTO>;
   createProject(actor: Actor, input: ProjectInput): Promise<ProjectDTO>;
   updateProject(actor: Actor, id: string, patch: UpdateProjectPatch): Promise<ProjectDTO>;
   deleteProject(actor: Actor, id: string): Promise<void>;

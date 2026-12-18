@@ -865,7 +865,20 @@ Esta secção descreve o comportamento introduzido na v10.8, do lado Ledger. Em 
 
 ---
 
-## 16. Notas e limitações atuais
+## 16. Clientes e obras: API admin (v10.10)
+
+Esta secção descreve o comportamento introduzido na v10.10, do lado Ledger. Não há migração nem variáveis de ambiente novas; o deploy é apenas de código (rebuild da imagem) e é feito no fim com confirmação.
+
+- **Endpoints (modo local)**: `POST /api/v1/clientes`, `PATCH`/`DELETE /api/v1/clientes/:id`, `POST /api/v1/obras`, `PATCH`/`DELETE /api/v1/obras/:id`. Exigem chave `admin` (`read` -> `403`; sem chave/inválida -> `401`); respostas `{ok:true,...}` e erros `{error, code}`, com `Cache-Control: no-store`; tudo auditado em `audit_log` (`client.*`, `project.*`, ator `apiKey` nas chamadas por chave).
+- **Validação**: nome de cliente obrigatório e único sem distinguir maiúsculas/minúsculas nem espaços nas pontas (`409`); `logo_url` opcional (URL `http(s)` ou caminho local `/...`, máx. 2048); obras exigem `name` e `client_id` de cliente existente; `number`/`location` opcionais e limpáveis com `null`/`""`.
+- **Guardas de eliminação**: cliente com obras (`409`), obra com folhas de serviço ou atribuições (`409`). A API não desassocia obras nem remove atribuições/histórico em silêncio; as mensagens indicam o que remover primeiro.
+- **Listagens**: `GET /api/v1/clientes` e `GET /api/v1/obras` mantêm os campos atuais e acrescentam `ok`, `updated_at`, `projects_count`/`sheets_count`, `q` (sem acentos/maiúsculas), `sort`/`order` e, nas obras, `client_id`; parâmetros inválidos -> `400`. A ordenação por omissão mantém-se por nome.
+- **UI admin**: `/hr/clients` e `/hr/projects` usam o mesmo backend (auditoria e guardas); os textos de confirmação de eliminação foram atualizados e o erro `409` é mostrado ao utilizador.
+- **Modo cloud legado**: os endpoints administrativos novos respondem `501`; `GET /api/v1/clientes` e `GET /api/v1/obras` mantêm a resposta anterior. Detalhe do contrato em `docs/API.md`.
+
+---
+
+## 17. Notas e limitações atuais
 
 - **Build:** a imagem usa `next start` (Node 20, `node_modules` de produção, `.next`, `public`, `drizzle/`, `scripts/`). O modo `output: standalone` não está ativado em `next.config.js`; pode ser adotado numa iteração futura para reduzir a imagem. O `next.config.js` não foi alterado por esta entrega.
 - **Scripts:** `db:migrate`, `db:seed` e `create-admin` são scripts `.mjs` puros (Node 20) e requerem apenas dependências de produção. O `db:generate` é de desenvolvimento.
@@ -878,10 +891,11 @@ Esta secção descreve o comportamento introduzido na v10.8, do lado Ledger. Em 
 - **Primeiro arranque:** a base de dados é inicializada com a `POSTGRES_PASSWORD` do primeiro arranque; alterações posteriores no `.env` não a alteram sem intervenção na BD.
 - **v10.7 (âmbito e limites):** 2FA/TOTP/passkeys, SSO e o âmbito multi-RH (DSH #7) estão fora desta fase. O email não verificado não bloqueia login nem folhas; é um estado visível. A verificação de email e as sessões só existem no modo local; o modo cloud mantém o comportamento legado para essas áreas. A limpeza de `audit_log`/`email_log` é manual (scripts acima), não automática. A retenção de sessões é de 7 dias e o `last_seen` é atualizado a cada validação bem-sucedida; linhas de `user_sessions` expiradas/revogadas e tokens de verificação usados não são apagados automaticamente (podem ser limpos manualmente com SQL ou com o script de limpeza alargado numa fase futura). O email de verificação é enviado pelo transporte configurado; com `EMAIL_TRANSPORT=none` fica registado como `skipped` e o admin pode usar o link de fallback.
 - **v10.8 (âmbito e limites):** os novos campos da API (`submitted_at`, `hours`, `worker.external_ref`, `project`) e a página `/hr/folhas/[id]` só existem no modo local; o modo cloud legado mantém a resposta anterior e a página responde `404`. A página não substitui o dashboard nem acrescenta validação/edição. `since` usa a data efetiva `COALESCE(submitted_at, updated_at, created_at)`, pelo que uma folha antiga validada recentemente não entra numa janela `since` posterior à submissão. `hours` é arredondado a 2 casas e nunca é negativo. O mapeamento para colaboradores no DSH depende de `worker.external_ref = employee.eqx_id`; não é feito por email.
+- **v10.10 (âmbito e limites):** o CRUD de clientes/obras na API só existe no modo local (cloud: `501` e `GET` legado). A unicidade do nome de cliente é validada no backend (transação com advisory lock), sem índice único na BD; duplicados legados não são renomeados. `POST`/`PATCH` de obras exigem `client_id` de cliente existente (não é possível desassociar via API v1); `PATCH` de obras não devolve `409` (não há unicidade de nome/número de obra). Eliminar uma obra com folhas/atribuições exige removê-los primeiro, o que pode perder histórico.
 
 ---
 
-## 17. Checklist pós-instalação
+## 18. Checklist pós-instalação
 
 - [ ] `deploy/local/.env` criado, com `chmod 600`, segredos fortes e `APP_URL` correto.
 - [ ] `deploy/local/data/postgres` e `deploy/local/data/storage` criados; permissões do storage ajustadas (UID 1001).
@@ -896,3 +910,4 @@ Esta secção descreve o comportamento introduzido na v10.8, do lado Ledger. Em 
 - [ ] Marca personalizada (se aplicável) e rebuild efetuado.
 - [ ] v10.7: `EMAIL_REPLY_TO` definido (se aplicável), `/hr/emails/log` e `/hr/auditoria` acessíveis, sessões visíveis em `/hr/users/[id]`, `ADMIN_DELETE_PASSWORD` definida e política de password testada (mín. 10, 3 de 4 tipos).
 - [ ] v10.8: migração `0004` aplicada (coluna `work_sheets.submitted_at` e backfill), `GET /api/v1/folhas?status=submitted&limit=5` devolve `submitted_at`, `hours`, `worker.external_ref` e `project`, página `/hr/folhas/<id>` acessível como admin/RH (404 para id inexistente e redirect para worker), deep link do DSH a apontar para `APP_URL`.
+- [ ] v10.10: `POST`/`PATCH`/`DELETE /api/v1/clientes` e `/api/v1/obras` testados com chave `admin` (`read` -> `403`), `DELETE` com obras/folhas/atribuições devolve `409`, `GET` devolve contagens/pesquisa/ordenação, operações visíveis em `/hr/auditoria` e confirmação de que não é necessária migração.

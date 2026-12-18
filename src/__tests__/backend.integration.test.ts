@@ -361,7 +361,7 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
 
   // ── 3. Clientes / obras ────────────────────────────────────────────────────
 
-  it("clientes/obras: worker só vê obras/clientes atribuídos; delete preserva histórico", async () => {
+  it("clientes/obras: worker só vê obras/clientes atribuídos; nome único e guardas de delete", async () => {
     const { adminActor, w1Actor, w2Actor } = await createActors();
     const { client: c1, project: p1 } = await createProject(adminActor, "1");
     const { client: c2, project: p2 } = await createProject(adminActor, "2");
@@ -403,7 +403,18 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
       ValidationError
     );
 
-    // Folha associada à obra; apagar obra mantém folha com project_id NULL.
+    // Nome de cliente é obrigatório e único (sem distinguir maiúsculas/minúsculas).
+    await expect(backend.createClient(adminActor, { name: "cliente 1" })).rejects.toThrow(ConflictError);
+    await expect(backend.updateClient(adminActor, c2.id, { name: " CLIENTE 1 " })).rejects.toThrow(ConflictError);
+    expect((await backend.updateClient(adminActor, c1.id, { name: "Cliente 1" })).name).toBe("Cliente 1");
+    await expect(
+      backend.createClient(adminActor, { name: "Logotipo Inválido", logo_url: "javascript:alert(1)" })
+    ).rejects.toThrow(ValidationError);
+    await expect(
+      backend.createClient(adminActor, { name: "Logotipo Inválido", logo_url: "//evil.example/logo.png" })
+    ).rejects.toThrow(ValidationError);
+
+    // Obra com folha ou atribuição não pode ser apagada (409); o histórico fica intacto.
     const sheet = await backend.createWorkSheet(adminActor, {
       worker_id: w1Actor.userId,
       week_start: "2026-12-14",
@@ -412,18 +423,32 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
       work_number: "OB-1",
       project_id: p1.id,
     });
+    await expect(backend.deleteProject(adminActor, p1.id)).rejects.toThrow(ConflictError);
+    expect((await backend.getWorkSheet(adminActor, sheet.id)).project_id).toBe(p1.id);
+    expect((await backend.listProjects(w1Actor)).map((p) => p.id)).toEqual([p1.id]);
+
+    // Sem atribuições mas ainda com folha continua bloqueada.
+    await backend.removeWorkerProject(adminActor, w1Actor.userId, p1.id);
+    await expect(backend.deleteProject(adminActor, p1.id)).rejects.toThrow(ConflictError);
+    // Eliminada a folha, a obra sem atribuições pode ser apagada.
+    await backend.deleteWorkSheet(adminActor, sheet.id);
     await backend.deleteProject(adminActor, p1.id);
-    expect(await backend.listWorkerProjects(adminActor, { project_id: p1.id })).toEqual([]);
-    expect((await backend.getWorkSheet(adminActor, sheet.id)).project_id).toBeNull();
+    await expect(backend.getProject(adminActor, p1.id)).rejects.toThrow(NotFoundError);
     expect((await backend.listProjects(w1Actor)).map((p) => p.id)).toEqual([]);
 
-    // Apagar cliente mantém obra sem cliente.
-    await backend.deleteClient(adminActor, c2.id);
-    const p2After = await backend.getProject(adminActor, p2.id);
-    expect(p2After.client_id).toBeNull();
-    expect(p2After.client).toBeNull();
+    // Cliente com obra é bloqueado; obra com atribuição também.
+    await expect(backend.deleteClient(adminActor, c2.id)).rejects.toThrow(ConflictError);
+    expect((await backend.getProject(adminActor, p2.id)).client_id).toBe(c2.id);
+    await backend.assignWorkerProject(adminActor, { worker_id: w1Actor.userId, project_id: p2.id, status: "approved" });
+    await expect(backend.deleteProject(adminActor, p2.id)).rejects.toThrow(ConflictError);
+    expect(await backend.listWorkerProjects(adminActor, { project_id: p2.id })).toHaveLength(1);
+    await backend.removeWorkerProject(adminActor, w1Actor.userId, p2.id);
+
+    // Obra sem folhas nem atribuições pode ser apagada; depois o cliente.
     await expect(backend.deleteProject(adminActor, p2.id)).resolves.toBeUndefined();
     await expect(backend.deleteProject(adminActor, p2.id)).rejects.toThrow(NotFoundError);
+    await expect(backend.deleteClient(adminActor, c2.id)).resolves.toBeUndefined();
+    await expect(backend.deleteClient(adminActor, c2.id)).rejects.toThrow(NotFoundError);
   });
 
   // ── 4. Atribuições / aprovação ─────────────────────────────────────────────

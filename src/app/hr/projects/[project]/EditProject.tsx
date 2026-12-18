@@ -33,7 +33,7 @@ export default function EditProject({ project, clients }: EditProjectProps) {
   };
 
   const handleDelete = async () => {
-    if (!confirm(`Apagar a obra "${project.name}"? As folhas existentes mantêm o histórico, mas ficam sem obra associada.`)) return;
+    if (!confirm(`Apagar a obra "${project.name}"? Só é possível se não tiver folhas nem trabalhadores atribuídos.`)) return;
     setSaving(true);
     const r = await deleteProject(project.id);
     if (r.error) { toast.error(r.error); setSaving(false); return; }

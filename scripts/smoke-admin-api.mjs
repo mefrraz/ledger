@@ -527,6 +527,186 @@ async function main() {
     const mcpFind = await call("GET", "/api/v1/trabalhadores?external_ref=EQX-SMOKE-MCP", { key: readKey });
     ok(mcpFind.json.trabalhador?.external_ref === "EQX-SMOKE-MCP", "MCP external_ref visivel na API");
 
+    // ── API admin de clientes e obras (v10.10) ──
+    const noKeyClientes = await call("GET", "/api/v1/clientes");
+    ok(
+      noKeyClientes.status === 401 && noKeyClientes.json?.code === "UNAUTHENTICATED",
+      "GET /clientes sem chave -> 401"
+    );
+    const readPostCliente = await call("POST", "/api/v1/clientes", {
+      key: readKey,
+      body: { name: "Sem Permissao" },
+    });
+    ok(
+      readPostCliente.status === 403 && readPostCliente.json?.code === "FORBIDDEN",
+      "POST /clientes com chave read -> 403"
+    );
+    const invalidCliente = await call("POST", "/api/v1/clientes", {
+      key: adminKey,
+      body: { name: "Cliente Invalido", logo_url: "javascript:alert(1)" },
+    });
+    ok(
+      invalidCliente.status === 400 && invalidCliente.json?.code === "VALIDATION",
+      "POST /clientes logo invalido -> 400"
+    );
+    const clienteRes = await call("POST", "/api/v1/clientes", {
+      key: adminKey,
+      body: { name: "Cliente Smoke API", logo_url: "https://example.com/smoke.png" },
+    });
+    ok(
+      clienteRes.status === 201 &&
+        clienteRes.json?.ok === true &&
+        clienteRes.json.cliente?.name === "Cliente Smoke API" &&
+        clienteRes.json.cliente?.projects_count === 0 &&
+        clienteRes.headers.get("cache-control") === "no-store",
+      "POST /clientes -> 201 {ok,cliente} com no-store"
+    );
+    const cNew = clienteRes.json.cliente.id;
+    ok(!clienteRes.text.includes(adminKey), "resposta /clientes nao expoe chave");
+    const dupCliente = await call("POST", "/api/v1/clientes", {
+      key: adminKey,
+      body: { name: " cliente smoke api " },
+    });
+    ok(
+      dupCliente.status === 409 && dupCliente.json?.code === "CONFLICT",
+      "POST /clientes duplicado -> 409"
+    );
+
+    const invalidObra = await call("POST", "/api/v1/obras", {
+      key: adminKey,
+      body: { name: "Obra Sem Cliente" },
+    });
+    ok(
+      invalidObra.status === 400 && invalidObra.json?.code === "VALIDATION",
+      "POST /obras sem client_id -> 400"
+    );
+    const obraRes = await call("POST", "/api/v1/obras", {
+      key: adminKey,
+      body: { name: "Obra Smoke API", number: "API-1", client_id: cNew, location: "Gaia" },
+    });
+    ok(
+      obraRes.status === 201 &&
+        obraRes.json?.ok === true &&
+        obraRes.json.obra?.client_id === cNew &&
+        obraRes.json.obra?.client_name === "Cliente Smoke API" &&
+        obraRes.json.obra?.sheets_count === 0,
+      "POST /obras -> 201 {ok,obra} com client_id/client_name"
+    );
+    const pNew = obraRes.json.obra.id;
+
+    const listClientes = await call("GET", "/api/v1/clientes?q=smoke%20api", { key: readKey });
+    ok(
+      listClientes.status === 200 &&
+        listClientes.json?.ok === true &&
+        listClientes.json.clientes.length === 1 &&
+        listClientes.json.clientes[0].id === cNew &&
+        listClientes.json.clientes[0].projects_count === 1,
+      "GET /clientes?q= com projects_count"
+    );
+    const listObras = await call("GET", `/api/v1/obras?client_id=${cNew}&q=api`, { key: readKey });
+    ok(
+      listObras.status === 200 &&
+        listObras.json.obras.length === 1 &&
+        listObras.json.obras[0].id === pNew &&
+        listObras.json.obras[0].sheets_count === 0,
+      "GET /obras?client_id&q com sheets_count"
+    );
+    const badSort = await call("GET", "/api/v1/obras?sort=invalido", { key: readKey });
+    ok(
+      badSort.status === 400 && badSort.json?.code === "VALIDATION",
+      "GET /obras sort invalido -> 400"
+    );
+
+    const patchCliente = await call("PATCH", `/api/v1/clientes/${cNew}`, {
+      key: adminKey,
+      body: { logo_url: "/api/storage/branding/logo.png" },
+    });
+    ok(
+      patchCliente.status === 200 &&
+        patchCliente.json?.ok === true &&
+        patchCliente.json.cliente?.logo_url === "/api/storage/branding/logo.png",
+      "PATCH /clientes parcial"
+    );
+    const patchClienteConflict = await call("PATCH", `/api/v1/clientes/${cNew}`, {
+      key: adminKey,
+      body: { name: "Cliente Smoke Um" },
+    });
+    ok(
+      patchClienteConflict.status === 409 && patchClienteConflict.json?.code === "CONFLICT",
+      "PATCH /clientes nome duplicado -> 409"
+    );
+    const patchObra = await call("PATCH", `/api/v1/obras/${pNew}`, {
+      key: adminKey,
+      body: { location: "Porto", number: "API-2" },
+    });
+    ok(
+      patchObra.status === 200 &&
+        patchObra.json?.ok === true &&
+        patchObra.json.obra?.location === "Porto" &&
+        patchObra.json.obra?.number === "API-2",
+      "PATCH /obras parcial"
+    );
+    const patchObraBadClient = await call("PATCH", `/api/v1/obras/${pNew}`, {
+      key: adminKey,
+      body: { client_id: "nao-e-uuid" },
+    });
+    ok(
+      patchObraBadClient.status === 400 && patchObraBadClient.json?.code === "VALIDATION",
+      "PATCH /obras client_id invalido -> 400"
+    );
+
+    // Guardas de eliminacao (sem orfaos nem perda de historico).
+    const delClienteComObra = await call("DELETE", `/api/v1/clientes/${cNew}`, { key: adminKey });
+    ok(
+      delClienteComObra.status === 409 && delClienteComObra.json?.code === "CONFLICT",
+      "DELETE /clientes com obra -> 409"
+    );
+    const delObraComAtribuicao = await call("DELETE", `/api/v1/obras/${p2}`, { key: adminKey });
+    ok(
+      delObraComAtribuicao.status === 409 && delObraComAtribuicao.json?.code === "CONFLICT",
+      "DELETE /obras com atribuicao -> 409"
+    );
+    const delObraLivre = await call("DELETE", `/api/v1/obras/${pNew}`, { key: adminKey });
+    ok(
+      delObraLivre.status === 200 && delObraLivre.json?.ok === true,
+      "DELETE /obras sem dependencias -> 200"
+    );
+    const delClienteLivre = await call("DELETE", `/api/v1/clientes/${cNew}`, { key: adminKey });
+    ok(
+      delClienteLivre.status === 200 && delClienteLivre.json?.ok === true,
+      "DELETE /clientes sem obras -> 200"
+    );
+
+    // Auditoria das operacoes admin (ator apiKey, sem chaves/tokens).
+    const auditCreate = await pool.query(
+      `SELECT actor_type, action, entity_type, entity_id, details FROM audit_log
+       WHERE action = 'client.create' AND entity_id = $1`,
+      [cNew]
+    );
+    ok(
+      auditCreate.rows.length === 1 &&
+        auditCreate.rows[0].actor_type === "apiKey" &&
+        auditCreate.rows[0].entity_type === "client",
+      "auditoria client.create (ator apiKey)"
+    );
+    const auditDelete = await pool.query(
+      `SELECT actor_type, action, entity_type FROM audit_log
+       WHERE action = 'project.delete' AND entity_id = $1`,
+      [pNew]
+    );
+    ok(
+      auditDelete.rows.length === 1 &&
+        auditDelete.rows[0].actor_type === "apiKey" &&
+        auditDelete.rows[0].entity_type === "project",
+      "auditoria project.delete (ator apiKey)"
+    );
+    const auditLeak = await pool.query(
+      `SELECT count(*)::int AS n FROM audit_log
+       WHERE strpos(details::text, $1) > 0 OR strpos(coalesce(actor_label, ''), $1) > 0`,
+      [adminKey]
+    );
+    ok(auditLeak.rows[0].n === 0, "auditoria sem chaves/tokens");
+
     // ── Rate limit (IP dedicado) ──
     const rlIp = "10.99.77.77";
     for (let i = 0; i < 60; i++) {

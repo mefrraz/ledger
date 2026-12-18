@@ -30,14 +30,14 @@ export function createLocalBackend(db: Database): Backend {
 
     // Clientes
     listClients: (actor, options) => clients.listClients(db, actor, options),
-    getClient: (actor, id) => clients.getClient(db, actor, id),
+    getClient: (actor, id, options) => clients.getClient(db, actor, id, options),
     createClient: (actor, input) => clients.createClient(db, actor, input),
     updateClient: (actor, id, patch) => clients.updateClient(db, actor, id, patch),
     deleteClient: (actor, id) => clients.deleteClient(db, actor, id),
 
     // Obras
     listProjects: (actor, filter) => projects.listProjects(db, actor, filter),
-    getProject: (actor, id) => projects.getProject(db, actor, id),
+    getProject: (actor, id, options) => projects.getProject(db, actor, id, options),
     createProject: (actor, input) => projects.createProject(db, actor, input),
     updateProject: (actor, id, patch) => projects.updateProject(db, actor, id, patch),
     deleteProject: (actor, id) => projects.deleteProject(db, actor, id),

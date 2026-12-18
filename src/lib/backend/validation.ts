@@ -34,6 +34,38 @@ export function optionalString(value: unknown, field: string, options: { max?: n
   return trimmed;
 }
 
+/**
+ * Valida `logo_url`: aceita URL `http(s)` absoluto ou caminho local começado
+ * por `/` (ex.: `/api/storage/branding/logo.png`); vazio/null limpa o valor.
+ * Rejeita `javascript:`, `data:`, `//host` e espaços/carateres de controlo.
+ */
+export function optionalLogoUrl(value: unknown, field = "logo_url"): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") throw new ValidationError(`Campo ${field} inválido (URL esperada).`);
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 2048) throw new ValidationError(`Campo ${field} excede 2048 caracteres.`);
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) {
+    throw new ValidationError(`Campo ${field} inválido (sem espaços nem carateres de controlo).`);
+  }
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//")) {
+      throw new ValidationError(`Campo ${field} inválido (URL http(s) ou caminho local esperado).`);
+    }
+    return trimmed;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ValidationError(`Campo ${field} inválido (URL http(s) ou caminho local esperado).`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ValidationError(`Campo ${field} inválido (URL http(s) ou caminho local esperado).`);
+  }
+  return trimmed;
+}
+
 export function requireUuid(value: unknown, field: string): string {
   if (typeof value !== "string" || !UUID_RE.test(value)) {
     throw new ValidationError(`Campo ${field} inválido (UUID esperado).`);

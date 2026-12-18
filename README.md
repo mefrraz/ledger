@@ -8,7 +8,7 @@ Plataforma de gestão de folhas de serviço semanais, preparada para instalaçã
 
 A aplicação é genérica e **white-label**: a marca (nome, logótipo, favicon e cores) é definida por variáveis de ambiente e ficheiros em `public/`. O repositório é entregue com a marca neutra **Ledger**, sem referências a empresas, domínios ou serviços externos.
 
-**Versão atual:** v10.8 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
+**Versão atual:** v10.10 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
 
 > **Método oficial de instalação:** Docker Compose. Ver o guia completo em [`docs/LOCAL.md`](docs/LOCAL.md).
 
@@ -108,7 +108,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Convites de acesso | Códigos com prazo, permissões e obras associadas |
 | Validação em massa | Validar várias folhas de uma vez |
 | Deep link da folha | `/hr/folhas/[id]` (admin/RH): trabalhador, semana, horas, estado, empresa/obra, entradas e link para a ficha do trabalhador; leitura apenas, 404 para inexistente, sem acesso a workers |
-| Obras e clientes | CRUD completo |
+| Obras e clientes | CRUD completo no painel e na API REST admin; nome de cliente único; eliminação bloqueada com `409` se houver obras, folhas ou atribuições |
 | Emails | Templates, envio em massa e lembretes |
 | Registo de emails | Tentativas de envio (`sent`/`failed`/`skipped`), provider, erro seguro e ator/contexto em `/hr/emails/log` |
 | Emails automáticos | Agenda cron configurável, ativar/desativar, pré-visualização, estado do transporte e última execução em `/hr/settings` |
@@ -120,6 +120,8 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 |---|---|
 | API REST | `/api/v1` para trabalhadores, folhas, clientes, obras e validação |
 | Folhas na API (v10.8) | `GET /api/v1/folhas` com `submitted_at`, `updated_at`, `hours`, `worker.external_ref` e `project` (`client_id`/`client_name`); filtros `status`, `week_start`, `since`, `limit` (máx. 200) e `offset`; resposta mais recente primeiro |
+| Clientes e obras na API (v10.10) | `POST`/`PATCH`/`DELETE /api/v1/clientes` e `POST`/`PATCH`/`DELETE /api/v1/obras` com chave `admin` (`read` -> `403`), validações, `no-store`, auditoria e guardas de eliminação (`409`); corpo `{ok:true, cliente|obra}` e erros `{error, code}` |
+| Listagem de clientes/obras | `GET /api/v1/clientes` e `GET /api/v1/obras` mantêm os campos atuais e acrescentam `projects_count`/`sheets_count`, `updated_at`, `q`, `sort`/`order` e (`obras`) `client_id`; ordenação por omissão mantém-se por nome |
 | Administração de colaboradores | `POST`/`PATCH`/`DELETE /api/v1/trabalhadores`, `resend-invite`, `reset-password`, `invite-link`, `obras`; chave `admin` |
 | Contas e obras | Criar conta (email pode ser diferente do email de RH), alterar email (marca não verificado e envia verificação), desativar/reativar, reenviar convite, reset, verificar email (`verify-email`), atribuir obras; `external_ref` único para ligar a sistemas externos |
 | Estado da conta | `GET /api/v1/trabalhadores`, `?external_ref=` e `/:id` expõem `onboarded`, `last_login_at`, `invite_status` (`ativo`/`pendente`/`expirado`/`usado`/`sem_convite`), `last_invite_at`, `email_verified_at` e `created_at` sem quebrar campos atuais |
@@ -302,6 +304,18 @@ docs/
 
 ## Versão e estado
 
+### v10.10 (18/12/2026)
+
+- **API REST admin de clientes e obras (lado Ledger para o DSH)**: novos `POST /api/v1/clientes`, `PATCH`/`DELETE /api/v1/clientes/:id`, `POST /api/v1/obras`, `PATCH`/`DELETE /api/v1/obras/:id` no modo local. Exigem chave `admin` (`read` -> `403`, sem chave/inválida -> `401`), respondem `{ok:true, cliente|obra}` / `{ok:true}` e erros `{error, code}`, com `Cache-Control: no-store`, validações e auditoria (`client.create|update|delete`, `project.create|update|delete`, ator `apiKey` nas chamadas por chave). O ramo cloud legado responde `501` a estes endpoints novos e mantém os `GET` anteriores.
+- **Regras de validação**: nome de cliente obrigatório (máx. 200) e único sem distinguir maiúsculas/minúsculas nem espaços nas pontas (`409` em duplicado); `logo_url` opcional (URL `http(s)` ou caminho local `/...`, máx. 2048; rejeita `javascript:`, `data:`, `ftp:`, `//host`); obras exigem `name` e `client_id` de cliente existente; `number` (máx. 100) e `location` (máx. 200) opcionais e limpáveis com `null`/`""`; campos desconhecidos ignorados; `PATCH` sem campos reconhecidos devolve `400`.
+- **Guardas de eliminação (sem órfãos nem perda de histórico)**: `DELETE /api/v1/clientes/:id` devolve `409` se o cliente tiver obras e nunca as desassocia; `DELETE /api/v1/obras/:id` devolve `409` se houver folhas de serviço (`work_sheets`) ou atribuições (`worker_projects`), sem remover atribuições nem alterar folhas. As mensagens de `409` indicam as contagens e o que remover primeiro.
+- **Listagens aditivas**: `GET /api/v1/clientes` passa a devolver `{ok:true, clientes:[...]}` com `updated_at` e `projects_count`; `GET /api/v1/obras` passa a devolver `{ok:true, obras:[...]}` com `updated_at`, `created_at` e `sheets_count`. Parâmetros novos: `q` (pesquisa sem acentos/maiúsculas), `sort`/`order` (`name` por omissão; obras também `number`/`created_at`/`updated_at` e filtro `client_id`); parâmetros inválidos devolvem `400`. Chave `read` pode ler.
+- **UI admin**: `/hr/clients` e `/hr/projects` continuam a usar o backend local (auditoria e validação partilhadas); os textos de confirmação de eliminação foram alinhados com as novas guardas e o erro `409` é mostrado ao utilizador. O DSH terá a sua própria UI sobre a API.
+- **Sem migração**: a v10.10 não altera o schema; a unicidade de cliente é validada no backend (transação com advisory lock por nome). Em produção não foi executado nenhum deploy, commit, tag ou alteração de contentores nesta fase.
+- **Testes**: 161 testes (18 ficheiros), incluindo 7 novos testes de integração em Postgres 16 descartável para CRUD de clientes/obras, permissões `admin`/`read`/sem chave, validações, unicidade, 404/409, guardas de eliminação, listagens com contagens/pesquisa/ordenação, auditoria sem tokens e ramo cloud (`501`); `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` e smoke HTTP local com BD/servidor temporários.
+
+**Fora do âmbito v10.10:** CRUD de clientes/obras no modo cloud (mantém `501` e os `GET` legados); índice único de nome de cliente na base de dados; desassociar uma obra de cliente via API v1; UI de gestão de empresas/obras no DSH; 2FA/permissões multi-RH/Monday/push.
+
 ### v10.8 (18/12/2026)
 
 - **Submissão com data própria**: `work_sheets.submitted_at` (`timestamptz`, migração `0004`) é preenchida quando a folha passa a `submitted` (worker e backend), mantém-se em edições de folhas já submetidas e ao validar (`reviewed`) e é limpa se a folha voltar a rascunho; folhas existentes `submitted`/`reviewed` recebem `COALESCE(updated_at, created_at)` no backfill, sem alterar `updated_at`. Exposta no DTO (`submitted_at`) em `listWorkSheets`/`getWorkSheet`.
@@ -339,6 +353,10 @@ docs/
 
 ### O que falta
 
+- **CRUD de clientes/obras no modo cloud**: o modo local tem a API admin completa; no cloud legado os endpoints administrativos novos respondem `501` e os `GET /api/v1/clientes` e `GET /api/v1/obras` mantêm a resposta antiga, sem `ok`, contagens, pesquisa ou ordenação novas.
+- **Unicidade do nome de cliente sem índice único**: validada no backend (transação e advisory lock por nome); duplicados legados não são renomeados e escritas diretas na base de dados podem contornar a regra. Não há migração v10.10.
+- **Desassociar obra de cliente via API v1**: `POST`/`PATCH /api/v1/obras` exigem `client_id` de cliente existente; obras sem cliente continuam a poder ser criadas/editadas pela UI/MCP ou existir em dados legados. `PATCH /api/v1/obras/:id` não devolve `409` (não há unicidade de nome/número de obra); `409` aplica-se a nome duplicado de cliente e às guardas de eliminação.
+- **Eliminar obra com histórico**: uma obra com folhas de serviço ou atribuições está bloqueada (`409`). Para a apagar é preciso remover as atribuições e eliminar as folhas associadas, o que pode perder histórico; a alternativa é manter a obra.
 - **Folhas v10.8 no modo cloud**: `submitted_at`, `hours`, `worker.external_ref` e `project` (com `client_id`/`client_name`) na lista e a página `/hr/folhas/[id]` existem apenas no modo local; o ramo cloud legado mantém a resposta anterior e a página responde 404. Sem validação contra Supabase real.
 - **Mapeamento de folhas no DSH**: o DSH liga `worker.external_ref` a `employee.eqx_id`; folhas de trabalhadores sem `external_ref` aparecem sem ficha de colaborador associada. A associação continua a ser feita no admin de colaboradores (nunca por email).
 - **`since` nas folhas**: compara com `COALESCE(submitted_at, updated_at, created_at)`; como `submitted_at` é mantida ao validar, uma folha antiga validada agora só é devolvida se a data de submissão estiver dentro da janela pedida.

@@ -31,7 +31,7 @@ Authorization: Bearer SUA_CHAVE
 - Sem header `Authorization` (ou chave inválida/revogada): `401`.
 - Chave `read` em endpoints de escrita: `403`.
 - **Rate limiting:** 60 pedidos por minuto por IP. Ao exceder: `429` com header `Retry-After` (segundos). O contador é em memória (instância única); em múltiplas réplicas usar rate limit no proxy/Redis.
-- Respostas de operações administrativas (criar, editar, convites, reset, obras) usam `Cache-Control: no-store`.
+- Respostas de operações administrativas (criar, editar, eliminar, convites, reset, obras e clientes) usam `Cache-Control: no-store`. No modo local, as listagens de clientes e obras também usam `no-store`.
 
 ### Erros
 
@@ -43,14 +43,14 @@ Formato padrão:
 
 | HTTP | `code` típico | Significado |
 |---|---|---|
-| 400 | `VALIDATION` / `PASSWORD_POLICY` | Corpo ou campos inválidos |
+| 400 | `VALIDATION` / `PASSWORD_POLICY` | Corpo ou campos inválidos (ex.: nome vazio, `client_id` em falta, `logo_url` inválido, JSON inválido, parâmetros de lista inválidos) |
 | 401 | `UNAUTHENTICATED` | Chave em falta ou inválida |
 | 403 | `FORBIDDEN` | Chave `read` / sem permissão / password de eliminação errada |
-| 404 | `NOT_FOUND` | Trabalhador, obra ou recurso inexistente |
-| 409 | `CONFLICT` | Email ou `external_ref` duplicado; conta desativada; último admin/RH; conta por ativar |
+| 404 | `NOT_FOUND` | Trabalhador, cliente, obra ou recurso inexistente |
+| 409 | `CONFLICT` | Email, `external_ref` ou nome de cliente duplicado; eliminação bloqueada por obras, folhas ou atribuições; conta desativada; último admin/RH; conta por ativar |
 | 429 | `RATE_LIMITED` | Limite de pedidos excedido |
 | 500 | `INTERNAL` | Erro interno (sem detalhes internos) |
-| 501 | `NOT_IMPLEMENTED` | Endpoint administrativo disponível apenas no modo local |
+| 501 | `NOT_IMPLEMENTED` | Endpoint administrativo disponível apenas no modo local (ex.: `POST`/`PATCH`/`DELETE` de clientes e obras) |
 | 503 | `CONFIG` | `ADMIN_DELETE_PASSWORD` não configurada |
 
 ---
@@ -484,37 +484,237 @@ GET /api/v1/folhas/:id
 
 Resposta: a folha completa com `work_entries` (entradas diárias, turnos e horas), `worker` (incluindo `id` e `external_ref`) e `project` (incluindo `client_id`/`client_name`). Inclui `submitted_at`; os restantes campos mantêm-se.
 
-### Listar clientes
+### Clientes
+
+#### Listar clientes
 
 ```http
 GET /api/v1/clientes
+GET /api/v1/clientes?q=alfa&sort=name&order=asc
 ```
 
-### Listar obras
+Modo local (v10.10): resposta `{ "ok": true, "clientes": [...] }`. Cada cliente mantém os campos atuais (`id`, `name`, `logo_url`, `created_at`) e acrescenta `updated_at` e `projects_count` (número de obras associadas).
 
-```http
-GET /api/v1/obras
-```
+Parâmetros opcionais (modo local):
 
-Resposta (modo local):
+- `q`: pesquisa parcial pelo nome, sem distinguir acentos nem maiúsculas/minúsculas (máximo 200 caracteres);
+- `sort`: `name` (por omissão), `created_at` ou `updated_at`;
+- `order`: `asc` (por omissão) ou `desc`.
+
+Valores inválidos devolvem `400 VALIDATION`. A ordenação por omissão mantém-se por nome (`pt`). A chave `read` pode ler. Resposta com `Cache-Control: no-store`.
+
+Exemplo:
 
 ```json
 {
-  "obras": [
+  "ok": true,
+  "clientes": [
     {
       "id": "uuid",
-      "name": "Obra A",
-      "number": "A",
-      "location": null,
-      "client_id": "uuid-cliente",
-      "client_name": "Cliente Um",
-      "client": { "name": "Cliente Um" }
+      "name": "Cliente Um",
+      "logo_url": "https://example.com/logo.png",
+      "created_at": "2026-12-18T10:00:00.000Z",
+      "updated_at": "2026-12-18T10:00:00.000Z",
+      "projects_count": 2
     }
   ]
 }
 ```
 
-`client_id` e `client` já existiam; `client_name` foi acrescentado (sem remover campos). `client_id`, `client_name` e `client` podem ser `null` se a obra não tiver cliente. No modo cloud o campo `client_name` também é calculado a partir de `client.name`; os restantes campos mantêm-se.
+No modo cloud legado o `GET /api/v1/clientes` mantém a resposta anterior (`{ "clientes": [...] }` com `id`, `name`, `logo_url`, `created_at`); os parâmetros novos não são aplicados nesse ramo.
+
+#### Criar cliente (admin)
+
+```http
+POST /api/v1/clientes
+Authorization: Bearer <CHAVE_ADMIN>
+Content-Type: application/json
+
+{ "name": "Cliente Um", "logo_url": "https://example.com/logo.png" }
+```
+
+Campos:
+
+- `name`: obrigatório, texto não vazio, máximo 200 caracteres; espaços nas pontas são removidos;
+- `logo_url`: opcional; URL `http(s)` absoluto ou caminho local começado por `/` (ex.: `/api/storage/branding/logo.png`); `null` ou texto vazio limpa o valor; máximo 2048 caracteres; são rejeitados `javascript:`, `data:`, `ftp:`, URLs protocol-relative (`//host`) e espaços/carateres de controlo.
+
+O nome é **único sem distinguir maiúsculas/minúsculas e ignorando espaços nas pontas**. Um nome já existente devolve `409 CONFLICT` com a indicação do nome em conflito. A verificação é feita no backend dentro de uma transação com lock por nome; não é criado índice único na base de dados nesta fase (ver limitações no README).
+
+Campos desconhecidos são ignorados. Resposta `201` com `Cache-Control: no-store`:
+
+```json
+{
+  "ok": true,
+  "cliente": {
+    "id": "uuid",
+    "name": "Cliente Um",
+    "logo_url": "https://example.com/logo.png",
+    "created_at": "2026-12-18T10:00:00.000Z",
+    "updated_at": "2026-12-18T10:00:00.000Z",
+    "projects_count": 0
+  }
+}
+```
+
+Auditoria: `client.create` (ator `apiKey`, `entity_type=client`, `entity_id=<id>`, detalhe com `name` e `logo_url`; sem tokens).
+
+Erros: `400` (`VALIDATION`), `401`, `403`, `409` (`CONFLICT`), `501` (modo cloud).
+
+#### Atualizar cliente (admin)
+
+```http
+PATCH /api/v1/clientes/:id
+Authorization: Bearer <CHAVE_ADMIN>
+Content-Type: application/json
+
+{ "name": "Cliente Um Editado", "logo_url": null }
+```
+
+Campos aceites (pelo menos um, senão `400`):
+
+- `name`: não vazio, máximo 200; tem de continuar único (excluindo o próprio cliente) -> `409 CONFLICT`;
+- `logo_url`: mesmas regras da criação; `null` ou `""` limpa.
+
+Campos desconhecidos são ignorados. Resposta `200` com `{ "ok": true, "cliente": { ... } }` (mesma forma da lista, com `projects_count` e datas). Auditoria: `client.update` com `before`/`after` (`name`, `logo_url`).
+
+Erros: `400` (id inválido, corpo vazio/sem campos reconhecidos, campos inválidos), `401`, `403`, `404` (cliente inexistente), `409` (nome duplicado), `501` (modo cloud).
+
+#### Eliminar cliente (admin)
+
+```http
+DELETE /api/v1/clientes/:id
+Authorization: Bearer <CHAVE_ADMIN>
+```
+
+Regra segura: o cliente só é apagado se **não tiver obras associadas**. Caso contrário devolve `409 CONFLICT` com uma mensagem que indica o número de obras e pede para reatribuir ou apagar as obras primeiro. As obras nunca são desassociadas em silêncio, para não deixar registos órfãos.
+
+Resposta `200`: `{ "ok": true }` (com `no-store`). Auditoria: `client.delete` (detalhe com `name`).
+
+Erros: `400` (id inválido), `401`, `403`, `404` (cliente inexistente), `409` (tem obras), `501` (modo cloud).
+
+### Obras
+
+#### Listar obras
+
+```http
+GET /api/v1/obras
+GET /api/v1/obras?q=obra&client_id=<uuid>&sort=number&order=asc
+```
+
+Modo local (v10.10): resposta `{ "ok": true, "obras": [...] }`. Cada obra mantém os campos atuais (`id`, `name`, `number`, `location`, `client_id`, `client_name`, `client`) e acrescenta `sheets_count` (número de folhas de serviço associadas), `created_at` e `updated_at`.
+
+Parâmetros opcionais (modo local):
+
+- `q`: pesquisa parcial pelo nome da obra, número da obra ou nome do cliente, sem distinguir acentos nem maiúsculas/minúsculas (máximo 200 caracteres);
+- `client_id`: filtra por cliente (UUID; `400` se inválido);
+- `sort`: `name` (por omissão), `number`, `created_at` ou `updated_at`;
+- `order`: `asc` (por omissão) ou `desc`.
+
+Valores inválidos devolvem `400 VALIDATION`. A ordenação por omissão mantém-se por nome (`pt`); em `sort=number` os números são comparados de forma numérica e obras sem número ficam no fim. A chave `read` pode ler. Resposta com `Cache-Control: no-store`.
+
+Exemplo:
+
+```json
+{
+  "ok": true,
+  "obras": [
+    {
+      "id": "uuid-obra",
+      "name": "Obra A",
+      "number": "A",
+      "location": null,
+      "client_id": "uuid-cliente",
+      "client_name": "Cliente Um",
+      "client": { "name": "Cliente Um" },
+      "sheets_count": 3,
+      "created_at": "2026-12-18T10:00:00.000Z",
+      "updated_at": "2026-12-18T10:00:00.000Z"
+    }
+  ]
+}
+```
+
+`client_id`, `client_name` e `client` podem ser `null` em obras legadas sem cliente. No modo cloud legado o `GET /api/v1/obras` mantém a resposta anterior (`client_name`, `client` e restantes campos, sem `ok`/`sheets_count`/datas novos); os parâmetros novos não são aplicados nesse ramo.
+
+#### Criar obra (admin)
+
+```http
+POST /api/v1/obras
+Authorization: Bearer <CHAVE_ADMIN>
+Content-Type: application/json
+
+{
+  "name": "Obra A",
+  "number": "OB-2026-001",
+  "client_id": "uuid-cliente",
+  "location": "Porto"
+}
+```
+
+Campos:
+
+- `name`: obrigatório, máximo 200;
+- `client_id`: **obrigatório**, UUID de um cliente existente (`400 VALIDATION` se faltar, for inválido ou não existir);
+- `number`: opcional, máximo 100; `null` ou `""` fica `null`;
+- `location`: opcional, máximo 200; `null` ou `""` fica `null`.
+
+Campos desconhecidos são ignorados. Resposta `201` com `Cache-Control: no-store`:
+
+```json
+{
+  "ok": true,
+  "obra": {
+    "id": "uuid-obra",
+    "name": "Obra A",
+    "number": "OB-2026-001",
+    "location": "Porto",
+    "client_id": "uuid-cliente",
+    "client_name": "Cliente Um",
+    "client": { "name": "Cliente Um" },
+    "sheets_count": 0,
+    "created_at": "2026-12-18T10:00:00.000Z",
+    "updated_at": "2026-12-18T10:00:00.000Z"
+  }
+}
+```
+
+Auditoria: `project.create` (detalhe com `name`, `number`, `client_id`, `location`).
+
+Erros: `400` (campos inválidos ou cliente inexistente), `401`, `403`, `501` (modo cloud).
+
+#### Atualizar obra (admin)
+
+```http
+PATCH /api/v1/obras/:id
+Authorization: Bearer <CHAVE_ADMIN>
+Content-Type: application/json
+
+{ "name": "Obra A Editada", "number": "OB-2026-002", "client_id": "uuid-cliente-2", "location": "Gaia" }
+```
+
+Campos aceites (pelo menos um, senão `400`):
+
+- `name`: não vazio, máximo 200;
+- `number`: máximo 100; `null` ou `""` limpa;
+- `location`: máximo 200; `null` ou `""` limpa;
+- `client_id`: se enviado, tem de ser UUID de um cliente existente; `null` ou `""` devolve `400` (a API v1 não permite desassociar uma obra de cliente; obras sem cliente apenas existem em dados legados ou criados pela UI/MCP).
+
+Campos desconhecidos são ignorados. Resposta `200` com `{ "ok": true, "obra": { ... } }` (mesma forma da lista, com `client_name`, `client`, `sheets_count` e datas). Auditoria: `project.update` com `before`/`after` (`name`, `number`, `client_id`, `location`).
+
+Erros: `400` (id inválido, corpo vazio/sem campos reconhecidos, campos inválidos ou cliente inexistente), `401`, `403`, `404` (obra inexistente), `501` (modo cloud). Não existe regra de unicidade para nome/número de obras; `409` não é usado neste endpoint.
+
+#### Eliminar obra (admin)
+
+```http
+DELETE /api/v1/obras/:id
+Authorization: Bearer <CHAVE_ADMIN>
+```
+
+Regra segura: a obra só é apagada se **não tiver folhas de serviço (`work_sheets`) nem atribuições de trabalhadores (`worker_projects`)**. Se existir qualquer uma, devolve `409 CONFLICT` com uma mensagem que indica as contagens e o que remover primeiro; folhas, atribuições e a obra ficam intactas (não há `ON DELETE SET NULL` nem remoção de atribuições nesta operação).
+
+Resposta `200`: `{ "ok": true }` (com `no-store`). Auditoria: `project.delete` (detalhe com `name` e `number`).
+
+Erros: `400` (id inválido), `401`, `403`, `404` (obra inexistente), `409` (tem folhas ou atribuições), `501` (modo cloud).
 
 ### Validar folha (admin/RH)
 
@@ -553,6 +753,38 @@ curl -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
 # Listar obras com cliente
 curl -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
   http://localhost:3000/api/v1/obras
+
+# Listar clientes/obras com pesquisa, ordenacao e contagens
+curl -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  "http://localhost:3000/api/v1/clientes?q=alfa&sort=name&order=asc"
+curl -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  "http://localhost:3000/api/v1/obras?client_id=UUID-CLIENTE&sort=number"
+
+# Criar cliente e obra
+curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Cliente Um","logo_url":"https://example.com/logo.png"}' \
+  http://localhost:3000/api/v1/clientes
+curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Obra A","number":"OB-1","client_id":"UUID-CLIENTE","location":"Porto"}' \
+  http://localhost:3000/api/v1/obras
+
+# Atualizar cliente e obra
+curl -X PATCH -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Cliente Um Editado","logo_url":null}' \
+  http://localhost:3000/api/v1/clientes/UUID-CLIENTE
+curl -X PATCH -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"location":"Gaia","number":"OB-2"}' \
+  http://localhost:3000/api/v1/obras/UUID-OBRA
+
+# Eliminar (409 se o cliente tiver obras ou a obra tiver folhas/atribuicoes)
+curl -X DELETE -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  http://localhost:3000/api/v1/clientes/UUID-CLIENTE
+curl -X DELETE -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  http://localhost:3000/api/v1/obras/UUID-OBRA
 
 # Criar trabalhador
 curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
@@ -658,9 +890,10 @@ Todos os envios (convites, resets, verificação, notificações, digest, lembre
 - Tokens de convite e reset são opacos, guardados apenas em hash SHA-256, com expiração e uso único. O token em claro só aparece em `invite.url`/`url` (resposta admin com `no-store`) e no email; nunca em listagens, objetos `trabalhador` ou logs.
 - Emails de convite/reset nunca perdem a conta: em caso de falha ou transporte desativado, a resposta devolve `sent:false` e o `url` para copiar.
 - Eliminar uma conta com folhas/obras é bloqueado (`409`); use desativar. As contas eliminadas sem histórico ficam auditadas (`user.delete`).
+- Clientes com obras (`409`) e obras com folhas de serviço ou atribuições de trabalhadores (`409`) não podem ser eliminados pela API. A API nunca desassocia obras nem remove atribuições ou histórico em silêncio; as eliminações bem-sucedidas ficam auditadas (`client.delete`, `project.delete`).
 - Sessões de login: cada login cria uma linha em `user_sessions`; o JWT guarda o `sid` e é revalidado em cada acesso. Sessões revogadas/expiradas/inexistentes não autenticam. Alterações de password, email, role ou desativação revogam as sessões (e incrementam `token_version`). Sessões antigas (sem `sid`) são aceites e adotadas de forma determinística enquanto o token for válido; `terminar todas as sessões` invalida também esses tokens via `token_version`.
 - Ações administrativas (incluindo as feitas por API key admin) ficam registadas em `audit_log` com ator, entidade e detalhe sanitizado (sem passwords/tokens). O registo é consultável em `/hr/auditoria`.
 - Password (v10.7): 10 a 128 caracteres e pelo menos 3 de 4 tipos (minúsculas, maiúsculas, números, símbolos); aplica-se em criação, convite/set-password, reset, alteração e `create-admin`. Contas existentes não são invalidadas até alterarem a password.
 - **Rate limiting:** 60 pedidos por minuto por IP; `429` com `Retry-After`.
-- No modo local, os dados ficam no PostgreSQL da instalação; no modo cloud, a service role do Supabase fica apenas no servidor (nunca exposta ao cliente). Os endpoints administrativos de colaboradores (`POST`/`PATCH`/`DELETE` de trabalhadores, convites, reset e `PUT` de obras) respondem `501` no modo cloud.
+- No modo local, os dados ficam no PostgreSQL da instalação; no modo cloud, a service role do Supabase fica apenas no servidor (nunca exposta ao cliente). Os endpoints administrativos de colaboradores (`POST`/`PATCH`/`DELETE` de trabalhadores, convites, reset e `PUT` de obras) e de clientes/obras (`POST`/`PATCH`/`DELETE` de clientes e obras) respondem `501` no modo cloud; os `GET /api/v1/clientes` e `GET /api/v1/obras` mantêm o ramo cloud anterior.
 - Nunca coloque API keys em código cliente, repositórios ou logs.

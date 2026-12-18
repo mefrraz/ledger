@@ -81,7 +81,7 @@ const TOOLS = [
   },
   {
     name: "apagar_obra",
-    description: "Apaga uma obra (projeto). Requer permissão admin/RH.",
+    description: "Apaga uma obra (projeto) sem folhas de serviço nem atribuições (409 caso contrário). Requer permissão admin/RH.",
     inputSchema: {
       type: "object",
       properties: { id: { type: "string", description: "ID da obra (UUID)." } },
@@ -99,7 +99,7 @@ const TOOLS = [
   },
   {
     name: "apagar_cliente",
-    description: "Apaga um cliente. Requer permissão admin/RH.",
+    description: "Apaga um cliente sem obras associadas (409 caso contrário). Requer permissão admin/RH.",
     inputSchema: {
       type: "object",
       properties: { id: { type: "string", description: "ID do cliente (UUID)." } },

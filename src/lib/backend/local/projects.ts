@@ -1,19 +1,64 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray } from "drizzle-orm";
 import type { Database } from "@/lib/db";
-import { clients, projects, workerProjects } from "@/lib/db/schema";
+import { clients, projects, workSheets, workerProjects } from "@/lib/db/schema";
 import { isAdminRole, requireRead, requireWrite } from "../authz";
 import type { Actor } from "../authz";
-import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../errors";
 import type { ListProjectsFilter, ProjectDTO, ProjectInput, UpdateProjectPatch } from "../types";
 import { optionalString, requireString, requireUuid } from "../validation";
 import { recordAudit } from "@/lib/audit";
 import type { DbExecutor } from "./executor";
+import { compareNullableDate, compareText, direction, formatCount, matchesSearch } from "./list-utils";
 import { toProjectDTO } from "./mappers";
+
+type ProjectSort = "name" | "number" | "created_at" | "updated_at";
+
+function compareProjects(
+  a: ProjectDTO,
+  b: ProjectDTO,
+  sort: ProjectSort,
+  order: "asc" | "desc"
+): number {
+  if (sort === "number") {
+    if (a.number === null || b.number === null) {
+      if (a.number !== null || b.number !== null) return a.number === null ? 1 : -1;
+    } else {
+      const diff = a.number.localeCompare(b.number, "pt", { numeric: true, sensitivity: "base" });
+      if (diff !== 0) return diff * direction(order);
+    }
+  } else if (sort === "created_at" || sort === "updated_at") {
+    const av = sort === "created_at" ? a.created_at : a.updated_at;
+    const bv = sort === "created_at" ? b.created_at : b.updated_at;
+    const diff = compareNullableDate(av, bv, order);
+    if (diff !== 0) return diff;
+  } else {
+    const diff = compareText(a.name, b.name) * direction(order);
+    if (diff !== 0) return diff;
+  }
+  return compareText(a.name, b.name) * direction(order) || a.id.localeCompare(b.id);
+}
 
 async function clientName(db: DbExecutor, clientId: string | null): Promise<{ name: string } | null> {
   if (!clientId) return null;
   const rows = await db.select({ name: clients.name }).from(clients).where(eq(clients.id, clientId)).limit(1);
   return rows[0] ?? null;
+}
+
+async function countSheetsByProject(
+  db: DbExecutor,
+  projectIds: string[]
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  if (projectIds.length === 0) return counts;
+  const rows = await db
+    .select({ projectId: workSheets.projectId, n: count() })
+    .from(workSheets)
+    .where(inArray(workSheets.projectId, projectIds))
+    .groupBy(workSheets.projectId);
+  for (const row of rows) {
+    if (row.projectId) counts.set(row.projectId, Number(row.n));
+  }
+  return counts;
 }
 
 export async function listProjects(
@@ -23,6 +68,13 @@ export async function listProjects(
 ): Promise<ProjectDTO[]> {
   requireRead(actor);
   const includeClient = filter.include_client !== false;
+  const includeSheetCount = filter.include_sheet_count === true;
+  const query = typeof filter.q === "string" ? filter.q.trim() : "";
+  const sort: ProjectSort =
+    filter.sort === "number" || filter.sort === "created_at" || filter.sort === "updated_at"
+      ? filter.sort
+      : "name";
+  const order: "asc" | "desc" = filter.order === "desc" ? "desc" : "asc";
 
   let workerFilter = filter.worker_id;
   let statusFilter = filter.status;
@@ -55,12 +107,27 @@ export async function listProjects(
     rows = await (conditions.length ? base.where(and(...conditions)) : base);
   }
 
-  return rows
+  const filtered = query
+    ? rows.filter((r) => matchesSearch(query, r.project.name, r.project.number, r.clientName))
+    : rows;
+
+  let dtos = filtered
     .map((r) => toProjectDTO(r.project, includeClient ? (r.clientName ? { name: r.clientName } : null) : undefined))
-    .sort((a, b) => a.name.localeCompare(b.name, "pt"));
+    .sort((a, b) => compareProjects(a, b, sort, order));
+
+  if (includeSheetCount) {
+    const counts = await countSheetsByProject(db, dtos.map((dto) => dto.id));
+    dtos = dtos.map((dto) => ({ ...dto, sheets_count: counts.get(dto.id) ?? 0 }));
+  }
+  return dtos;
 }
 
-export async function getProject(db: DbExecutor, actor: Actor, id: string): Promise<ProjectDTO> {
+export async function getProject(
+  db: DbExecutor,
+  actor: Actor,
+  id: string,
+  options: { include_sheet_count?: boolean } = {}
+): Promise<ProjectDTO> {
   requireRead(actor);
   const targetId = requireUuid(id, "id");
   const rows = await db
@@ -79,7 +146,16 @@ export async function getProject(db: DbExecutor, actor: Actor, id: string): Prom
       .limit(1);
     if (assigned.length === 0) throw new ForbiddenError("Obra não atribuída.");
   }
-  return toProjectDTO(rows[0].project, rows[0].clientName ? { name: rows[0].clientName } : null);
+
+  const dto = toProjectDTO(rows[0].project, rows[0].clientName ? { name: rows[0].clientName } : null);
+  if (options.include_sheet_count) {
+    const countRows = await db
+      .select({ n: count() })
+      .from(workSheets)
+      .where(eq(workSheets.projectId, targetId));
+    dto.sheets_count = Number(countRows[0]?.n ?? 0);
+  }
+  return dto;
 }
 
 async function assertClientExists(db: DbExecutor, clientId: string | null): Promise<void> {
@@ -157,26 +233,56 @@ export async function updateProject(
   return toProjectDTO(rows[0], await clientName(db, rows[0].clientId));
 }
 
+/**
+ * Apaga uma obra apenas se não tiver folhas de serviço nem atribuições de
+ * trabalhadores (409 com indicação), preservando o histórico e as atribuições.
+ */
 export async function deleteProject(db: Database, actor: Actor, id: string): Promise<void> {
   requireWrite(actor);
   const targetId = requireUuid(id, "id");
-  const rows = await db
-    .select({ id: projects.id, name: projects.name, number: projects.number })
-    .from(projects)
-    .where(eq(projects.id, targetId))
-    .limit(1);
-  if (rows.length === 0) throw new NotFoundError("Obra não encontrada.");
-  // Remove atribuições; as folhas mantêm histórico e ficam com project_id NULL (FK SET NULL).
-  await db.transaction(async (tx) => {
-    await tx.delete(workerProjects).where(eq(workerProjects.projectId, targetId));
+
+  const deleted = await db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ id: projects.id, name: projects.name, number: projects.number })
+      .from(projects)
+      .where(eq(projects.id, targetId))
+      .for("update")
+      .limit(1);
+    if (rows.length === 0) throw new NotFoundError("Obra não encontrada.");
+
+    const [sheetCountRows, assignmentCountRows] = await Promise.all([
+      tx.select({ n: count() }).from(workSheets).where(eq(workSheets.projectId, targetId)),
+      tx.select({ n: count() }).from(workerProjects).where(eq(workerProjects.projectId, targetId)),
+    ]);
+    const sheets = Number(sheetCountRows[0]?.n ?? 0);
+    const assignments = Number(assignmentCountRows[0]?.n ?? 0);
+    if (sheets > 0 || assignments > 0) {
+      const parts: string[] = [];
+      if (sheets > 0) parts.push(formatCount(sheets, "folha de serviço", "folhas de serviço"));
+      if (assignments > 0) {
+        parts.push(formatCount(assignments, "atribuição a trabalhador", "atribuições a trabalhadores"));
+      }
+      let message: string;
+      if (sheets > 0 && assignments > 0) {
+        message = `Obra tem ${parts.join(" e ")}; não pode ser apagada para preservar o histórico. Remova as atribuições e elimine as folhas antes de tentar novamente.`;
+      } else if (sheets > 0) {
+        message = `Obra tem ${parts[0]}; não pode ser apagada para preservar o histórico. Elimine as folhas antes de tentar novamente.`;
+      } else {
+        message = `Obra tem ${parts[0]}; remova as atribuições antes de apagar a obra.`;
+      }
+      throw new ConflictError(message);
+    }
+
     await tx.delete(projects).where(eq(projects.id, targetId));
+    return rows[0];
   });
+
   await recordAudit(db, {
     actor,
     action: "project.delete",
     entityType: "project",
     entityId: targetId,
-    details: { name: rows[0].name, number: rows[0].number },
+    details: { name: deleted.name, number: deleted.number },
   });
 }
 
