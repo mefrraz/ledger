@@ -185,36 +185,57 @@ function getPgCodeQuick(error: unknown): string | undefined {
   return undefined;
 }
 
-async function assertNotLastAdmin(db: DbExecutor, targetRole: UserRole, targetId: string): Promise<void> {
-  if (!isAdminRole(targetRole)) return;
+/** Chave do advisory lock transacional que serializa alterações de admin/RH. */
+const ADMIN_GUARD_LOCK_KEY = 918273645;
+
+/**
+ * Serializa operações que podem remover/desativar admin/RH (role, disable,
+ * delete) dentro da transação. Deve ser chamado no início da transação, antes
+ * de ler o estado e escrever.
+ */
+async function lockAdminGuard(tx: DbExecutor): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_GUARD_LOCK_KEY})`);
+}
+
+/**
+ * Conta admin/RH **ativos** (users.disabled = false), excluindo o alvo.
+ * Um admin/RH desativado não conta como salvaguarda; se não restar nenhum
+ * admin/RH ativo, a operação é recusada.
+ */
+async function assertNotLastActiveAdmin(db: DbExecutor, targetId: string): Promise<void> {
   const rows = await db
     .select({ n: count() })
     .from(profiles)
-    .where(and(sql`${profiles.role} IN ('admin', 'hr')`, ne(profiles.id, targetId)));
+    .innerJoin(users, eq(users.id, profiles.id))
+    .where(
+      and(
+        sql`${profiles.role} IN ('admin', 'hr')`,
+        eq(users.disabled, false),
+        ne(profiles.id, targetId)
+      )
+    );
   if (Number(rows[0]?.n ?? 0) === 0) {
-    throw new ConflictError("Não é possível remover o último administrador/RH.");
+    throw new ConflictError("Não é possível remover o último administrador/RH ativo.");
   }
 }
 
 /**
  * Guardas comuns de ativacao/desativacao de conta:
  * - nao permite desativar a propria conta (ator de utilizador);
- * - nao permite desativar o ultimo perfil admin/RH;
+ * - a guarda de ultimo admin/RH ativo e feita na transacao (com lock);
  * - desativar invalida sessoes (bump de token_version); reativar nao.
  */
-async function resolveDisableTransition(
-  db: DbExecutor,
+function resolveDisableTransition(
   actor: Actor,
   targetId: string,
   existing: { user: UserRow; profile: ProfileRow | null },
   disabled: boolean
-): Promise<{ changed: boolean; bumpTokenVersion: boolean }> {
+): { changed: boolean; bumpTokenVersion: boolean } {
   if (disabled) {
     if (isUserActor(actor) && actor.userId === targetId) {
       throw new ForbiddenError("Não pode desativar a própria conta.");
     }
     if (existing.user.disabled) return { changed: false, bumpTokenVersion: false };
-    await assertNotLastAdmin(db, existing.profile?.role ?? "worker", targetId);
     return { changed: true, bumpTokenVersion: true };
   }
   if (!existing.user.disabled) return { changed: false, bumpTokenVersion: false };
@@ -441,7 +462,6 @@ export async function updateProfile(
   if (patch.role !== undefined) {
     if (!isRole(patch.role)) throw new ValidationError("Role inválido (worker, admin ou hr).");
     if (patch.role !== existing.profile?.role) {
-      await assertNotLastAdmin(db, existing.profile?.role ?? "worker", targetId);
       profileUpdates.role = patch.role;
       bumpTokenVersion = true;
       roleChanged = true;
@@ -470,7 +490,7 @@ export async function updateProfile(
     if (typeof patch.disabled !== "boolean") {
       throw new ValidationError("Campo disabled inválido (booleano esperado).");
     }
-    const transition = await resolveDisableTransition(db, actor, targetId, existing, patch.disabled);
+    const transition = resolveDisableTransition(actor, targetId, existing, patch.disabled);
     if (transition.changed) {
       nextDisabled = patch.disabled;
       userUpdates.disabled = patch.disabled;
@@ -495,6 +515,23 @@ export async function updateProfile(
   const now = new Date();
   try {
     await db.transaction(async (tx) => {
+      // Guarda atómica do último admin/RH ativo: ler o estado atual e escrever
+      // dentro do mesmo lock transacional (evita corridas entre dois pedidos).
+      await lockAdminGuard(tx);
+      const fresh = await findUserWithProfileById(tx, targetId);
+      if (!fresh || !fresh.profile) throw new NotFoundError("Utilizador não encontrado.");
+      const currentRole = fresh.profile.role;
+      const currentDisabled = fresh.user.disabled;
+      const nextRole = (profileUpdates.role ?? currentRole) as UserRole;
+      const nextDisabled =
+        userUpdates.disabled !== undefined ? Boolean(userUpdates.disabled) : currentDisabled;
+      if (
+        isAdminRole(currentRole) &&
+        !currentDisabled &&
+        (!isAdminRole(nextRole) || nextDisabled)
+      ) {
+        await assertNotLastActiveAdmin(tx, targetId);
+      }
       if (Object.keys(userUpdates).length > 0) {
         userUpdates.updatedAt = now;
         if (bumpTokenVersion) {
@@ -596,29 +633,37 @@ export async function updateProfile(
   });
 }
 
-export async function deleteUser(db: DbExecutor, actor: Actor, id: string): Promise<void> {
+export async function deleteUser(db: Database, actor: Actor, id: string): Promise<void> {
   requireAdminUser(actor, { allowApiKeyAdmin: true, allowSystem: true });
   const targetId = requireUuid(id, "id");
   if (isUserActor(actor) && actor.userId === targetId) {
     throw new ForbiddenError("Não pode eliminar a própria conta.");
   }
-  const existing = await findUserWithProfileById(db, targetId);
-  if (!existing) throw new NotFoundError("Utilizador não encontrado.");
-  await assertNotLastAdmin(db, existing.profile?.role ?? "worker", targetId);
-  const [sheetsCount, projectsCount] = await Promise.all([
-    db.select({ n: count() }).from(workSheets).where(eq(workSheets.workerId, targetId)),
-    db.select({ n: count() }).from(workerProjects).where(eq(workerProjects.workerId, targetId)),
-  ]);
-  const sheets = Number(sheetsCount[0]?.n ?? 0);
-  const projects = Number(projectsCount[0]?.n ?? 0);
-  if (sheets > 0 || projects > 0) {
-    throw new ConflictError(
-      `A conta tem ${sheets} folha(s) de serviço e ${projects} obra(s) associadas. Desative a conta em vez de eliminar, para preservar o histórico.`
-    );
-  }
-  // ON DELETE CASCADE em profiles/work_sheets/entradas/worker_projects/weekly_email_log;
-  // SET NULL em invites/notifications/rubricas/invite_tokens.
-  await db.delete(users).where(eq(users.id, targetId));
+  // Guarda + leitura de histórico + eliminação na mesma transação/lock:
+  // dois pedidos concorrentes não podem eliminar os dois últimos admins/RH ativos.
+  const existing = await db.transaction(async (tx) => {
+    await lockAdminGuard(tx);
+    const current = await findUserWithProfileById(tx, targetId);
+    if (!current) throw new NotFoundError("Utilizador não encontrado.");
+    if (isAdminRole(current.profile?.role ?? "worker") && !current.user.disabled) {
+      await assertNotLastActiveAdmin(tx, targetId);
+    }
+    const [sheetsCount, projectsCount] = await Promise.all([
+      tx.select({ n: count() }).from(workSheets).where(eq(workSheets.workerId, targetId)),
+      tx.select({ n: count() }).from(workerProjects).where(eq(workerProjects.workerId, targetId)),
+    ]);
+    const sheets = Number(sheetsCount[0]?.n ?? 0);
+    const projects = Number(projectsCount[0]?.n ?? 0);
+    if (sheets > 0 || projects > 0) {
+      throw new ConflictError(
+        `A conta tem ${sheets} folha(s) de serviço e ${projects} obra(s) associadas. Desative a conta em vez de eliminar, para preservar o histórico.`
+      );
+    }
+    // ON DELETE CASCADE em profiles/work_sheets/entradas/worker_projects/weekly_email_log;
+    // SET NULL em invites/notifications/rubricas/invite_tokens.
+    await tx.delete(users).where(eq(users.id, targetId));
+    return current;
+  });
   await recordAudit(db, {
     actor,
     action: "user.delete",
@@ -633,41 +678,56 @@ export async function deleteUser(db: DbExecutor, actor: Actor, id: string): Prom
 }
 
 export async function setUserDisabled(
-  db: DbExecutor,
+  db: Database,
   actor: Actor,
   id: string,
   disabled: boolean
 ): Promise<UserDTO> {
   requireAdminUser(actor, { allowApiKeyAdmin: true, allowSystem: true });
   const targetId = requireUuid(id, "id");
-  const existing = await findUserWithProfileById(db, targetId);
-  if (!existing) throw new NotFoundError("Utilizador não encontrado.");
-  if (existing.user.disabled === disabled) return toUserDTO(existing.user);
-  await resolveDisableTransition(db, actor, targetId, existing, disabled);
-
-  const [updated] = await db
-    .update(users)
-    .set({
-      disabled,
-      tokenVersion: disabled ? (sql`${users.tokenVersion} + 1` as unknown as number) : existing.user.tokenVersion,
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, targetId))
-    .returning();
-  if (disabled) {
-    await revokeAllUserSessionRows(db, { userId: targetId });
-  }
+  const result = await db.transaction(async (tx) => {
+    await lockAdminGuard(tx);
+    const existing = await findUserWithProfileById(tx, targetId);
+    if (!existing) throw new NotFoundError("Utilizador não encontrado.");
+    if (existing.user.disabled === disabled) {
+      return { changed: false, before: existing, updated: existing.user };
+    }
+    if (disabled) {
+      if (isUserActor(actor) && actor.userId === targetId) {
+        throw new ForbiddenError("Não pode desativar a própria conta.");
+      }
+      if (isAdminRole(existing.profile?.role ?? "worker") && !existing.user.disabled) {
+        await assertNotLastActiveAdmin(tx, targetId);
+      }
+    }
+    const [updated] = await tx
+      .update(users)
+      .set({
+        disabled,
+        tokenVersion: disabled
+          ? (sql`${users.tokenVersion} + 1` as unknown as number)
+          : existing.user.tokenVersion,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, targetId))
+      .returning();
+    if (disabled) {
+      await revokeAllUserSessionRows(tx, { userId: targetId });
+    }
+    return { changed: true, before: existing, updated };
+  });
+  if (!result.changed) return toUserDTO(result.updated);
   await recordAudit(db, {
     actor,
     action: disabled ? "user.disable" : "user.enable",
     entityType: "user",
     entityId: targetId,
     details: {
-      email: existing.user.email,
-      full_name: existing.profile?.fullName ?? null,
+      email: result.before.user.email,
+      full_name: result.before.profile?.fullName ?? null,
     },
   });
-  return toUserDTO(updated);
+  return toUserDTO(result.updated);
 }
 
 export async function adminSetPassword(
@@ -708,7 +768,8 @@ export async function countAdminUsers(db: DbExecutor): Promise<number> {
   const rows = await db
     .select({ n: count() })
     .from(profiles)
-    .where(sql`${profiles.role} IN ('admin', 'hr')`);
+    .innerJoin(users, eq(users.id, profiles.id))
+    .where(and(sql`${profiles.role} IN ('admin', 'hr')`, eq(users.disabled, false)));
   return Number(rows[0]?.n ?? 0);
 }
 

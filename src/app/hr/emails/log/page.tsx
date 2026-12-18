@@ -18,6 +18,7 @@ const TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: "weekly_reminder", label: "Lembrete semanal" },
   { value: "weekly_stats", label: "Resumo semanal" },
   { value: "friday_reminder", label: "Lembrete de sexta" },
+  { value: "cron_alert", label: "Alerta de cron" },
   { value: "custom", label: "Email personalizado" },
   { value: "generic", label: "Genérico" },
 ];

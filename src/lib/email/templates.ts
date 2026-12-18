@@ -300,4 +300,55 @@ export function customEmail(
   return { subject, html, text: body };
 }
 
+// ── Alerta operacional de cron (admin) ──────────────────────────────────────
+
+export function cronAlertEmail(
+  config: AppConfig,
+  input: {
+    consecutiveFailures: number;
+    lastStatus: string;
+    lastDetail?: string | null;
+    lastRunAt: Date;
+    monitorUrl?: string;
+  }
+): RenderedEmail {
+  const appName = config.branding.appName;
+  const monitorLink = input.monitorUrl ?? linkUrl(config, "/hr/monitorizacao");
+  let when: string;
+  try {
+    when = new Intl.DateTimeFormat("pt-PT", {
+      dateStyle: "short",
+      timeStyle: "medium",
+      timeZone: config.timezone,
+    }).format(input.lastRunAt);
+  } catch {
+    when = input.lastRunAt.toISOString();
+  }
+  const detail = (input.lastDetail ?? "").trim().slice(0, 300);
+  const statusLabel = input.lastStatus === "partial" ? "parcial (alguns envios falharam)" : "erro";
+  const subject = `${appName} - Alerta: ${input.consecutiveFailures} falhas consecutivas nos emails automáticos`;
+  const html = renderLayout(config, {
+    title: "Falhas repetidas nos emails automáticos",
+    bodyHtml: `${paragraph(
+      `As últimas <strong>${input.consecutiveFailures}</strong> execuções agendadas do cron de emails terminaram com ${escapeHtml(
+        statusLabel
+      )}.`
+    )}
+    ${paragraph(
+      `Última execução: <strong>${escapeHtml(when)}</strong><br>Estado: <strong>${escapeHtml(
+        input.lastStatus
+      )}</strong>${detail ? `<br>Detalhe: ${escapeHtml(detail)}` : ""}`
+    )}
+    ${paragraph(
+      "Consulte os últimos envios falhados, o estado do transporte e a última execução do cron na página de monitorização. Este alerta é enviado uma vez por sequência de falhas e não é repetido enquanto o cron não recuperar."
+    )}
+    ${buttonHtml(config, monitorLink, "Abrir monitorização")}`,
+    footerHtml: `Monitorização: ${escapeHtml(monitorLink)}. Não responda a este email automático.`,
+  });
+  const text = `Falhas repetidas nos emails automáticos (${appName})\n\nAs últimas ${input.consecutiveFailures} execuções agendadas do cron terminaram com ${statusLabel}.\nÚltima execução: ${when}\nEstado: ${input.lastStatus}${
+    detail ? `\nDetalhe: ${detail}` : ""
+  }\n\nMonitorização: ${monitorLink}\n\nEste alerta é enviado uma vez por sequência de falhas e não é repetido enquanto o cron não recuperar.`;
+  return { subject, html, text };
+}
+
 export { absoluteUrl, linkUrl };

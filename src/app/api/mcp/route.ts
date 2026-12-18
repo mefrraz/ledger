@@ -72,11 +72,16 @@ const TOOLS = [
   },
   {
     name: "criar_obra",
-    description: "Cria uma obra (projeto). Requer permissão admin/RH.",
+    description: "Cria uma obra (projeto) associada a um cliente existente, tal como na API REST. Requer permissão admin/RH.",
     inputSchema: {
       type: "object",
-      properties: { nome: { type: "string", description: "Nome da obra." } },
-      required: ["nome"],
+      properties: {
+        nome: { type: "string", description: "Nome da obra." },
+        cliente_id: { type: "string", description: "ID do cliente existente (obrigatório; a API REST também exige client_id)." },
+        numero: { type: "string", description: "Nº da obra. Opcional." },
+        localizacao: { type: "string", description: "Localização. Opcional." },
+      },
+      required: ["nome", "cliente_id"],
     },
   },
   {
@@ -108,11 +113,14 @@ const TOOLS = [
   },
   {
     name: "apagar_trabalhador",
-    description: "Apaga um trabalhador (conta). Requer permissão admin/RH.",
+    description: "Apaga um trabalhador (conta). Exige a password de confirmação ADMIN_DELETE_PASSWORD (tal como o DELETE da API REST). Requer permissão admin/RH.",
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string", description: "ID do trabalhador (UUID)." } },
-      required: ["id"],
+      properties: {
+        id: { type: "string", description: "ID do trabalhador (UUID)." },
+        password: { type: "string", description: "Password de confirmação (ADMIN_DELETE_PASSWORD)." },
+      },
+      required: ["id", "password"],
     },
   },
   {
@@ -130,24 +138,26 @@ const TOOLS = [
   },
   {
     name: "apagar_trabalhadores_em_massa",
-    description: "Apaga vários trabalhadores de uma vez (uma só chamada). Requer permissão admin/RH.",
+    description: "Apaga vários trabalhadores de uma vez (uma só chamada). Exige a password ADMIN_DELETE_PASSWORD e devolve o resultado/erro por item. Requer permissão admin/RH.",
     inputSchema: {
       type: "object",
       properties: {
         ids: { type: "array", items: { type: "string" }, description: "Lista de IDs (UUID) dos trabalhadores a apagar." },
+        password: { type: "string", description: "Password de confirmação (ADMIN_DELETE_PASSWORD)." },
       },
-      required: ["ids"],
+      required: ["ids", "password"],
     },
   },
   {
     name: "criar_obras_em_massa",
-    description: "Cria várias obras de uma vez (uma só chamada). Requer permissão admin/RH.",
+    description: "Cria várias obras de uma vez, associadas a um cliente existente (tal como na API REST). Requer permissão admin/RH.",
     inputSchema: {
       type: "object",
       properties: {
         nomes: { type: "array", items: { type: "string" }, description: "Lista de nomes das obras a criar." },
+        cliente_id: { type: "string", description: "ID do cliente existente a associar a todas as obras (obrigatório)." },
       },
-      required: ["nomes"],
+      required: ["nomes", "cliente_id"],
     },
   },
   {
@@ -218,14 +228,14 @@ const TOOLS = [
   },
   {
     name: "editar_obra",
-    description: "Edita uma obra (nome, número, cliente, localização). Requer permissão admin/RH.",
+    description: "Edita uma obra (nome, número, cliente, localização). O cliente não pode ser removido (omitir cliente_id mantém o atual), tal como na API REST. Requer permissão admin/RH.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "ID da obra (UUID)." },
         nome: { type: "string", description: "Novo nome. Opcional." },
         numero: { type: "string", description: "Nº da obra. Opcional." },
-        cliente_id: { type: "string", description: "ID do cliente. Opcional." },
+        cliente_id: { type: "string", description: "ID de um cliente existente. Opcional; se indicado não pode ser vazio." },
         localizacao: { type: "string", description: "Localização. Opcional." },
       },
       required: ["id"],

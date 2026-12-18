@@ -69,6 +69,7 @@ export default function UsersPageClient({
         <div><h2 className="text-lg font-bold text-brand-dark">Utilizadores</h2><p className="text-sm text-brand-soft mt-0.5">{workers.length} trabalhadores</p></div>
         <div className="flex items-center gap-2">
           <BulkTransfer workers={workers.map((w) => ({ id: w.id, full_name: w.full_name }))} projects={projects} />
+          <Link href="/hr/users/import" className="btn-secondary text-sm !py-2 !px-4">Importar CSV</Link>
           <AddUserButton />
         </div>
       </div>

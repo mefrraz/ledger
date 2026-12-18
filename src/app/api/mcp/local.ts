@@ -10,6 +10,9 @@ import type { ListProfilesFilter } from "@/lib/backend/types";
 import type { SheetStatus } from "@/lib/types";
 import { getAuthService } from "@/lib/auth/service";
 import { getEmailService } from "@/lib/email";
+import { getConfig } from "@/lib/config";
+import { checkAdminDeletePassword } from "@/lib/admin-delete";
+import { calcMinutes } from "@/lib/utils";
 import { buildWorkSheetDoc } from "@/lib/export/work-sheet-doc";
 import { getEmployeeAdminService } from "@/lib/employees-admin";
 
@@ -32,14 +35,6 @@ function currentMonday(): string {
   const m = String(monday.getMonth() + 1).padStart(2, "0");
   const d = String(monday.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
-}
-
-function minutesBetween(start: string | null, end: string | null): number {
-  if (!start || !end) return 0;
-  const [sh, sm] = start.split(":").map(Number);
-  const [eh, em] = end.split(":").map(Number);
-  if ([sh, sm, eh, em].some((n) => Number.isNaN(n))) return 0;
-  return Math.max(0, eh * 60 + em - (sh * 60 + sm));
 }
 
 function formatHours(totalMinutes: number): string {
@@ -167,8 +162,29 @@ async function dispatch(name: string, args: any, actor: Actor): Promise<string> 
       requireWritable(actor);
       const nome = str(args?.nome);
       if (!nome) return JSON.stringify({ error: "Nome da obra é obrigatório." });
-      const obra = await backend.createProject(actor, { name: nome });
-      return JSON.stringify({ success: true, obra: { id: obra.id, name: obra.name } });
+      const clienteId = str(args?.cliente_id ?? args?.client_id);
+      if (!clienteId) {
+        return JSON.stringify({
+          error:
+            "cliente_id é obrigatório: a obra tem de estar associada a um cliente existente (tal como na API REST).",
+        });
+      }
+      const obra = await backend.createProject(actor, {
+        name: nome,
+        client_id: clienteId,
+        number: str(args?.numero) || null,
+        location: str(args?.localizacao) || null,
+      });
+      return JSON.stringify({
+        success: true,
+        obra: {
+          id: obra.id,
+          name: obra.name,
+          number: obra.number,
+          client_id: obra.client_id,
+          location: obra.location,
+        },
+      });
     }
 
     case "apagar_obra": {
@@ -193,6 +209,11 @@ async function dispatch(name: string, args: any, actor: Actor): Promise<string> 
 
     case "apagar_trabalhador": {
       requireWritable(actor);
+      const check = checkAdminDeletePassword(
+        getConfig().adminDeletePassword,
+        args?.password ?? args?.admin_delete_password
+      );
+      if (!check.ok) return JSON.stringify({ error: check.message, code: check.code });
       await backend.deleteUser(actor, str(args?.id));
       return JSON.stringify({ success: true, message: "Trabalhador apagado." });
     }
@@ -223,36 +244,66 @@ async function dispatch(name: string, args: any, actor: Actor): Promise<string> 
 
     case "apagar_trabalhadores_em_massa": {
       requireWritable(actor);
+      const check = checkAdminDeletePassword(
+        getConfig().adminDeletePassword,
+        args?.password ?? args?.admin_delete_password
+      );
+      if (!check.ok) return JSON.stringify({ error: check.message, code: check.code });
       const ids: string[] = Array.isArray(args?.ids) ? args.ids.map(String) : [];
       if (ids.length === 0) return JSON.stringify({ error: "Lista de ids vazia." });
       let apagados = 0;
       let falhados = 0;
+      const resultados: { id: string; success: boolean; error?: string }[] = [];
       for (const id of ids) {
         try {
           await backend.deleteUser(actor, id);
           apagados++;
-        } catch {
+          resultados.push({ id, success: true });
+        } catch (error) {
           falhados++;
+          resultados.push({ id, success: false, error: toBackendError(error).message });
         }
       }
-      return JSON.stringify({ success: true, apagados, falhados, total: ids.length });
+      return JSON.stringify({
+        success: falhados === 0,
+        apagados,
+        falhados,
+        total: ids.length,
+        resultados,
+      });
     }
 
     case "criar_obras_em_massa": {
       requireWritable(actor);
+      const clienteId = str(args?.cliente_id ?? args?.client_id);
+      if (!clienteId) {
+        return JSON.stringify({
+          error:
+            "cliente_id é obrigatório: as obras têm de estar associadas a um cliente existente (tal como na API REST).",
+        });
+      }
       const nomes: string[] = (Array.isArray(args?.nomes) ? args.nomes : []).map((n: unknown) => String(n).trim()).filter(Boolean);
       if (nomes.length === 0) return JSON.stringify({ error: "Lista de nomes vazia." });
       const obras: { id: string; name: string }[] = [];
       const falhadas: string[] = [];
+      const resultados: { nome: string; success: boolean; id?: string; error?: string }[] = [];
       for (const nome of nomes) {
         try {
-          const obra = await backend.createProject(actor, { name: nome });
+          const obra = await backend.createProject(actor, { name: nome, client_id: clienteId });
           obras.push({ id: obra.id, name: obra.name });
-        } catch {
+          resultados.push({ nome, success: true, id: obra.id });
+        } catch (error) {
           falhadas.push(nome);
+          resultados.push({ nome, success: false, error: toBackendError(error).message });
         }
       }
-      return JSON.stringify({ success: true, criadas: obras.length, obras, ...(falhadas.length ? { falhadas } : {}) });
+      return JSON.stringify({
+        success: falhadas.length === 0,
+        criadas: obras.length,
+        obras,
+        ...(falhadas.length ? { falhadas } : {}),
+        resultados,
+      });
     }
 
     case "resumo_semana": {
@@ -263,7 +314,7 @@ async function dispatch(name: string, args: any, actor: Actor): Promise<string> 
       ]);
       const byWorker = new Map<string, { nome: string; horas: string; status: string | null }>();
       for (const s of sheets) {
-        const mins = (s.work_entries ?? []).reduce((sum, e) => sum + minutesBetween(e.start_time, e.end_time), 0);
+        const mins = calcMinutes(s.work_entries ?? []);
         byWorker.set(s.worker_id, {
           nome: s.worker?.full_name || "—",
           horas: formatHours(mins),
@@ -376,7 +427,16 @@ async function dispatch(name: string, args: any, actor: Actor): Promise<string> 
       const patch: Record<string, string | null> = {};
       if (args?.nome !== undefined) patch.name = str(args.nome);
       if (args?.numero !== undefined) patch.number = str(args.numero) || null;
-      if (args?.cliente_id !== undefined) patch.client_id = str(args.cliente_id) || null;
+      if (args?.cliente_id !== undefined) {
+        const clienteId = str(args.cliente_id);
+        if (!clienteId) {
+          return JSON.stringify({
+            error:
+              "cliente_id não pode ser vazio: a obra tem de manter um cliente existente (omitir mantém o atual, tal como na API REST).",
+          });
+        }
+        patch.client_id = clienteId;
+      }
       if (args?.localizacao !== undefined) patch.location = str(args.localizacao) || null;
       if (Object.keys(patch).length === 0) return JSON.stringify({ error: "Nada para atualizar." });
       await backend.updateProject(actor, id, patch);

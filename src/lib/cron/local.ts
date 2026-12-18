@@ -13,6 +13,7 @@ import { getDb, type Database } from "@/lib/db";
 import { createLocalBackend } from "@/lib/backend/local";
 import { SYSTEM_ACTOR } from "@/lib/backend/authz";
 import { getEmailService, type EmailService } from "@/lib/email";
+import { calcMinutes } from "@/lib/utils";
 
 export interface LocalCronResult {
   skipped?: boolean;
@@ -29,14 +30,6 @@ export interface LocalCronOptions {
   config?: AppConfig;
   db?: Database;
   emailService?: EmailService;
-}
-
-function minutesBetween(start: string | null, end: string | null): number {
-  if (!start || !end) return 0;
-  const [sh, sm] = start.split(":").map(Number);
-  const [eh, em] = end.split(":").map(Number);
-  if ([sh, sm, eh, em].some((n) => Number.isNaN(n))) return 0;
-  return Math.max(0, eh * 60 + em - (sh * 60 + sm));
 }
 
 function formatHours(totalMinutes: number): string {
@@ -190,9 +183,7 @@ export async function runLocalCron(options: LocalCronOptions = {}): Promise<Loca
       if (!w.email || gotStats.has(w.id)) continue;
       const workerSheets = weekSheets.filter((s) => s.worker_id === w.id);
       const totalMinutes = workerSheets.reduce(
-        (sum, s) =>
-          sum +
-          (s.work_entries ?? []).reduce((acc, e) => acc + minutesBetween(e.start_time, e.end_time), 0),
+        (sum, s) => sum + calcMinutes(s.work_entries ?? []),
         0
       );
       try {

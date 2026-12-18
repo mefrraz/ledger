@@ -136,6 +136,17 @@ async function main() {
 
     await waitForHealth();
     ok(true, "health 200");
+    const health = await call("GET", "/api/health");
+    ok(
+      health.status === 200 &&
+        health.json?.checks?.db === "ok" &&
+        typeof health.json?.checks?.cron === "string" &&
+        typeof health.json?.cron?.state === "string" &&
+        typeof health.json?.cron?.last_run_at !== "undefined" &&
+        !health.text.includes(DELETE_PASSWORD) &&
+        (!process.env.SMTP_PASS || !health.text.includes(process.env.SMTP_PASS)),
+      "health com checks/cron sem segredos"
+    );
 
     // ── 401 / 403 ──
     const noKey = await call("GET", "/api/v1/trabalhadores");
@@ -655,6 +666,68 @@ async function main() {
       "PATCH /obras client_id invalido -> 400"
     );
 
+    // ── MCP hardening: obras exigem cliente (v10.12) ──
+    const mcpObraNoClient = await call("POST", "/api/mcp", {
+      key: adminKey,
+      ip: ip(),
+      body: {
+        jsonrpc: "2.0",
+        id: 20,
+        method: "tools/call",
+        params: { name: "criar_obra", arguments: { nome: "Obra MCP Sem Cliente" } },
+      },
+    });
+    const mcpObraNoClientJson = JSON.parse(mcpObraNoClient.json.result.content[0].text);
+    ok(
+      typeof mcpObraNoClientJson.error === "string" && mcpObraNoClientJson.error.includes("cliente_id"),
+      "MCP criar_obra sem cliente_id -> erro"
+    );
+    const mcpObra = await call("POST", "/api/mcp", {
+      key: adminKey,
+      ip: ip(),
+      body: {
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: { name: "criar_obra", arguments: { nome: "Obra MCP Smoke", cliente_id: cNew } },
+      },
+    });
+    const mcpObraJson = JSON.parse(mcpObra.json.result.content[0].text);
+    ok(
+      mcpObraJson.success === true && mcpObraJson.obra?.client_id === cNew,
+      "MCP criar_obra com cliente_id"
+    );
+    const mcpObraId = mcpObraJson.obra.id;
+    const mcpObraClearClient = await call("POST", "/api/mcp", {
+      key: adminKey,
+      ip: ip(),
+      body: {
+        jsonrpc: "2.0",
+        id: 22,
+        method: "tools/call",
+        params: { name: "editar_obra", arguments: { id: mcpObraId, cliente_id: "" } },
+      },
+    });
+    const mcpObraClearJson = JSON.parse(mcpObraClearClient.json.result.content[0].text);
+    ok(
+      typeof mcpObraClearJson.error === "string" && mcpObraClearJson.error.includes("cliente_id"),
+      "MCP editar_obra nao permite remover cliente"
+    );
+    const mcpObraDel = await call("POST", "/api/mcp", {
+      key: adminKey,
+      ip: ip(),
+      body: {
+        jsonrpc: "2.0",
+        id: 23,
+        method: "tools/call",
+        params: { name: "apagar_obra", arguments: { id: mcpObraId } },
+      },
+    });
+    ok(
+      JSON.parse(mcpObraDel.json.result.content[0].text).success === true,
+      "MCP apagar_obra"
+    );
+
     // Guardas de eliminacao (sem orfaos nem perda de historico).
     const delClienteComObra = await call("DELETE", `/api/v1/clientes/${cNew}`, { key: adminKey });
     ok(
@@ -706,6 +779,140 @@ async function main() {
       [adminKey]
     );
     ok(auditLeak.rows[0].n === 0, "auditoria sem chaves/tokens");
+
+    // ── MCP hardening: apagar trabalhador exige ADMIN_DELETE_PASSWORD (v10.12) ──
+    const mcpDelWorker = await call("POST", "/api/v1/trabalhadores", {
+      key: adminKey,
+      body: {
+        full_name: "MCP Apagar",
+        email: "smoke.mcpdelete@example.com",
+        external_ref: "EQX-SMOKE-MCPDEL",
+      },
+    });
+    const mcpDelWorkerId = mcpDelWorker.json.trabalhador.id;
+    const mcpDelNoPass = await call("POST", "/api/mcp", {
+      key: adminKey,
+      ip: ip(),
+      body: {
+        jsonrpc: "2.0",
+        id: 30,
+        method: "tools/call",
+        params: { name: "apagar_trabalhador", arguments: { id: mcpDelWorkerId } },
+      },
+    });
+    const mcpDelNoPassJson = JSON.parse(mcpDelNoPass.json.result.content[0].text);
+    ok(
+      typeof mcpDelNoPassJson.error === "string" &&
+        mcpDelNoPassJson.error.includes("Password de confirma"),
+      "MCP apagar_trabalhador sem password -> erro"
+    );
+    const mcpDelWrongPass = await call("POST", "/api/mcp", {
+      key: adminKey,
+      ip: ip(),
+      body: {
+        jsonrpc: "2.0",
+        id: 31,
+        method: "tools/call",
+        params: { name: "apagar_trabalhador", arguments: { id: mcpDelWorkerId, password: "errada" } },
+      },
+    });
+    const mcpDelWrongJson = JSON.parse(mcpDelWrongPass.json.result.content[0].text);
+    ok(
+      typeof mcpDelWrongJson.error === "string" &&
+        mcpDelWrongJson.error.includes("Password de confirma"),
+      "MCP apagar_trabalhador com password errada -> erro"
+    );
+    const mcpDelOk = await call("POST", "/api/mcp", {
+      key: adminKey,
+      ip: ip(),
+      body: {
+        jsonrpc: "2.0",
+        id: 32,
+        method: "tools/call",
+        params: {
+          name: "apagar_trabalhador",
+          arguments: { id: mcpDelWorkerId, password: DELETE_PASSWORD },
+        },
+      },
+    });
+    ok(
+      JSON.parse(mcpDelOk.json.result.content[0].text).success === true,
+      "MCP apagar_trabalhador com ADMIN_DELETE_PASSWORD"
+    );
+    const mcpDelGone = await call("GET", "/api/v1/trabalhadores?external_ref=EQX-SMOKE-MCPDEL", {
+      key: readKey,
+    });
+    ok(mcpDelGone.json.trabalhador === null, "MCP apagar_trabalhador removeu a conta");
+
+    // ── Importacao CSV (v10.12) ──
+    const importCsv = [
+      "full_name,email,external_ref,projects,role",
+      `Import Smoke,smoke.import@example.com,EQX-SMOKE-IMPORT,${p1},admin`,
+      "Import Invalido,email-invalido,EQX-SMOKE-IMPORT-BAD,,worker",
+    ].join("\n");
+    const importPreview = await call("POST", "/api/v1/import/trabalhadores", {
+      key: adminKey,
+      ip: ip(),
+      body: { csv: importCsv },
+    });
+    ok(
+      importPreview.status === 200 &&
+        importPreview.json?.ok === true &&
+        importPreview.json.dry_run === true &&
+        importPreview.json.summary?.valid_rows === 1 &&
+        importPreview.json.summary?.error_rows === 1,
+      "POST /import/trabalhadores pre-visualizacao (dry_run por omissao)"
+    );
+    const importPreviewUser = await call("GET", "/api/v1/trabalhadores?external_ref=EQX-SMOKE-IMPORT", {
+      key: readKey,
+    });
+    ok(importPreviewUser.json.trabalhador === null, "import dry_run nao cria conta");
+    const importCommit = await call("POST", "/api/v1/import/trabalhadores", {
+      key: adminKey,
+      ip: ip(),
+      body: { csv: importCsv, dry_run: false },
+    });
+    ok(
+      importCommit.status === 201 &&
+        importCommit.json?.ok === true &&
+        importCommit.json.dry_run === false &&
+        importCommit.json.summary?.created === 1 &&
+        importCommit.json.summary?.failed === 1 &&
+        typeof importCommit.json.rows?.[0]?.invite?.url === "string",
+      "POST /import/trabalhadores commit -> 201"
+    );
+    const importWorker = await call("GET", "/api/v1/trabalhadores?external_ref=EQX-SMOKE-IMPORT&include=projects", {
+      key: readKey,
+    });
+    ok(
+      importWorker.json.trabalhador?.email === "smoke.import@example.com" &&
+        importWorker.json.trabalhador?.projects?.length === 1,
+      "import criou conta worker com obra"
+    );
+    const importAudit = await pool.query(
+      `SELECT actor_type, details FROM audit_log WHERE action = 'import.workers' ORDER BY created_at DESC LIMIT 1`
+    );
+    ok(
+      importAudit.rows.length === 1 && importAudit.rows[0].actor_type === "apiKey",
+      "import auditado (import.workers, ator apiKey)"
+    );
+    const importToken = tokenFromUrl(importCommit.json.rows[0].invite.url);
+    const importTokenLeak = await pool.query(
+      `SELECT count(*)::int AS n FROM audit_log WHERE strpos(details::text, $1) > 0`,
+      [importToken]
+    );
+    ok(importTokenLeak.rows[0].n === 0, "import: token fora da auditoria");
+    const importRepeat = await call("POST", "/api/v1/import/trabalhadores", {
+      key: adminKey,
+      ip: ip(),
+      body: { csv: importCsv, mode: "commit" },
+    });
+    ok(
+      importRepeat.status === 200 &&
+        importRepeat.json.summary?.created === 0 &&
+        importRepeat.json.summary?.failed === 2,
+      "import reenvio nao duplica (200, created=0)"
+    );
 
     // ── Rate limit (IP dedicado) ──
     const rlIp = "10.99.77.77";

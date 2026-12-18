@@ -85,7 +85,7 @@ Os scripts so usam dependencias de producao (`pg`, `drizzle-orm`, `@node-rs/argo
 
 Ficheiros: `src/lib/auth/{config,next-auth,index,session,middleware,cookies,service,password,argon2,tokens,rate-limit}.ts`, `src/types/next-auth.d.ts`, rota `src/app/api/auth/[...nextauth]/route.ts`.
 
-- **Provider**: `Credentials` (`email`, `password`). `authorize(credentials, request)` chama `getAuthService().verifyCredentials({email, password, ip})`; IP de `x-forwarded-for`/`x-real-ip`.
+- **Provider**: `Credentials` (`email`, `password`). `authorize(credentials, request)` chama `getAuthService().verifyCredentials({email, password, ip})`; IP de `X-Real-IP` (NPM) ou do **ultimo** salto valido de `X-Forwarded-For` (o primeiro XFF e ignorado; hardening v10.12).
 - **Sessoes**: JWT (JWE) em cookie `authjs.session-token` (`__Secure-authjs.session-token` quando Secure). Defaults Auth.js: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` quando `APP_URL` e' https (ou `NODE_ENV=production` sem URL). Duracao 7 dias.
 - **`token_version`**: o JWT guarda `tv` e `role`. Em cada `auth()`/pedido, o callback `jwt` chama `validateSession({userId, tokenVersion})`; se a conta estiver desativada, o role tiver mudado ou a password/`token_version` tiver mudado, devolve `null` e a sessao e' invalidada. O helper `getCurrentUser()` volta a ler o utilizador da BD (role/email/estado frescos).
 - **Helpers** (`@/lib/auth` ou `@/lib/auth/session`):
@@ -121,7 +121,7 @@ Ficheiros: `src/lib/auth/{config,next-auth,index,session,middleware,cookies,serv
   - `POST /api/auth/change-password`: sessao + `changeOwnPassword`.
   - As rotas antigas `/api/set-password`, `/api/check-invite`, `/api/use-invite`, `/api/create-user`, `/api/resend-invite`, `/api/update-user`, `/api/update-profile`, `/api/users/[id]` continuam Supabase ate serem substituidas.
 - **Middleware** (`src/middleware.ts` + `src/lib/auth/middleware.ts`): so com `DATA_BACKEND=local`; le o JWT com `getToken` (edge), redireciona `/*` -> `/auth/login` ou home por role, protege `/hr` (admin/hr) e `/worker` (sessao), ignora `/auth/*`, `/api/*` e estaticos. Rotas `/api/*` fazem a sua propria autorizacao. A validacao de `token_version`/`disabled` e' feita no Node (helpers + callback jwt).
-- **Admin**: criar/editar/eliminar/desativar utilizadores e definir password via backend (`users` na secao 4), nao via Auth.js. `ADMIN_DELETE_PASSWORD`: a rota/action de eliminacao deve validar a password antes de chamar `backend.deleteUser` (o backend garante que nao se elimina a si proprio nem o ultimo admin/RH). O modo legado validava email+password de um admin; recomenda-se pedir `ADMIN_DELETE_PASSWORD` em vez de reautenticar, ou manter a reautenticacao.
+- **Admin**: criar/editar/eliminar/desativar utilizadores e definir password via backend (`users` na secao 4), nao via Auth.js. `ADMIN_DELETE_PASSWORD`: a rota/action de eliminacao (REST e MCP) deve validar a password antes de chamar `backend.deleteUser` (`checkAdminDeletePassword` em `src/lib/admin-delete.ts`, tempo constante; o backend garante que nao se elimina a si proprio nem o ultimo admin/RH **ativo**). O modo legado validava email+password de um admin; recomenda-se pedir `ADMIN_DELETE_PASSWORD` em vez de reautenticar, ou manter a reautenticacao.
 
 ---
 
@@ -141,7 +141,7 @@ type Actor =
 | Operacao | worker | hr/admin | API key read | API key admin | system |
 |---|---|---|---|---|---|
 | Ler perfis | so o proprio | tudo | tudo | tudo | tudo |
-| Criar/editar/eliminar utilizadores | nao | sim | nao | sim (exceto gerir API keys) | sim (guardas de ultimo admin) |
+| Criar/editar/eliminar utilizadores | nao | sim | nao | sim (exceto gerir API keys) | sim (guardas de ultimo admin/RH ativo, atomicas) |
 | Clientes/obras: ler | so obras aprovadas atribuidas e respetivos clientes | tudo | tudo | tudo | tudo |
 | Clientes/obras: escrever | nao | sim | nao | sim | sim |
 | Atribuicoes: ler | so as suas | tudo | tudo | tudo | tudo |
@@ -180,14 +180,14 @@ Todas recebem `actor` como primeiro argumento (exceto `authenticateApiKey`, `che
 - `listProfiles(actor, {role?, search?, limit?, orderBy?: "full_name"|"created_at", orderDir?})`
 - `getProfile(actor, id)`, `getProfileByEmail(actor, email)`
 - `createUser(actor, {email, full_name, role?, password?, company?, requires_approval?, external_ref?, onboarded?})` -> `{user, profile, temporary_password?}` (se nao passar password, gera e devolve uma vez)
-- `updateProfile(actor, id, {full_name?, company?, email?, role?, requires_approval?, onboarded?, external_ref?})` (worker so `full_name`/`company`; mudar role/email/desativar invalida sessoes; guarda de ultimo admin/RH)
-- `deleteUser(actor, id)` (nao elimina o proprio; nao elimina ultimo admin/RH; cascata)
+- `updateProfile(actor, id, {full_name?, company?, email?, role?, requires_approval?, onboarded?, external_ref?, disabled?})` (worker so `full_name`/`company`; mudar role/email/desativar invalida sessoes; guarda de ultimo admin/RH **ativo**, atomica com advisory lock)
+- `deleteUser(actor, id)` (nao elimina o proprio; nao elimina o ultimo admin/RH **ativo**; admins/RH desativados nao contam; guarda+eliminacao na mesma transacao/lock; cascata)
 - `setUserDisabled(actor, id, disabled)` (nao desativa o proprio; bump `token_version`)
 - `adminSetPassword(actor, id, newPassword)` (bump `token_version`, invalida reset tokens)
 
 **Clientes**
 - `listClients(actor, {include_project_count?, q?, sort?: "name"|"created_at"|"updated_at", order?})` -> `ClientDTO[]` com `projects: [{count}]` quando incluido (worker: so clientes de obras aprovadas); `q` pesquisa o nome sem acentos nem maiusculas; ordenacao por omissao `name asc` (logica `pt`)
-- `getClient(actor, id, {include_project_count?})`, `createClient(actor, {name, logo_url?})`, `updateClient(actor, id, patch)`, `deleteClient(actor, id)` (v10.10: nome obrigatorio e unico sem distinguir maiusculas/minusculas, validado em transacao com advisory lock; `logo_url` aceita URL `http(s)` ou caminho local `/...`, max. 2048; `deleteClient` bloqueia com `ConflictError` (409) se o cliente tiver obras e nunca desassocia obras)
+- `getClient(actor, id, {include_project_count?})`, `createClient(actor, {name, logo_url?})`, `updateClient(actor, id, patch)`, `deleteClient(actor, id)` (v10.10: nome obrigatorio e unico sem distinguir maiusculas/minusculas, validado em transacao com advisory lock; `logo_url` v10.12: apenas `https://` publico ou caminho local seguro `/...`, sem `http://`, `/\host`, credenciais, IPs/hosts locais ou `..`, max. 2048; `deleteClient` bloqueia com `ConflictError` (409) se o cliente tiver obras e nunca desassocia obras)
 
 **Obras**
 - `listProjects(actor, {client_id?, worker_id?, status?, include_client?, include_sheet_count?, q?, sort?: "name"|"number"|"created_at"|"updated_at", order?})` (worker: forca `worker_id` e `status=approved`; admin pode filtrar por `worker_id`/`status`); `include_sheet_count` acrescenta `sheets_count`; `q` pesquisa nome/numero da obra e nome do cliente; ordenacao por omissao `name asc`

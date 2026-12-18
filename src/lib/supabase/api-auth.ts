@@ -6,13 +6,14 @@
 import { createClient } from "@supabase/supabase-js";
 import crypto from "crypto";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { getClientIpFromHeaders } from "@/lib/client-ip";
 
 export interface ApiKeyAuth {
   role: "read" | "admin";
 }
 
 export async function authenticateApiKey(request: Request): Promise<ApiKeyAuth | null> {
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIpFromHeaders(request.headers);
   const rl = checkRateLimit(`api:${ip}`, 60, 60_000);
   if (!rl.allowed) return null;
 

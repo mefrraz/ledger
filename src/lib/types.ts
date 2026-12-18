@@ -86,6 +86,7 @@ export type EmailDeliveryType =
   | "weekly_reminder"
   | "weekly_stats"
   | "friday_reminder"
+  | "cron_alert"
   | "custom"
   | "generic";
 export type EmailDeliveryStatus = "sent" | "failed" | "skipped";

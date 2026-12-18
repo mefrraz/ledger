@@ -8,12 +8,13 @@ import { NextResponse } from "next/server";
 import { getBackend } from "@/lib/backend";
 import { toHttpError } from "@/lib/backend/http";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { getClientIp } from "@/lib/auth/config";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   try {
-    const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || "unknown";
+    const ip = getClientIp(request.headers);
     const rl = checkRateLimit(`check-invite:${ip}`, 30, 60_000);
     if (!rl.allowed) {
       return NextResponse.json(

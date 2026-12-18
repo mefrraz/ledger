@@ -7,6 +7,7 @@
  */
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getBackend } from "@/lib/backend";
+import { getClientIpFromHeaders } from "@/lib/client-ip";
 import type { Actor } from "@/lib/backend/authz";
 import {
   ForbiddenError,
@@ -28,11 +29,7 @@ export function isUuid(value: string): boolean {
 }
 
 export function requestIp(request: Request): string {
-  return (
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    request.headers.get("x-real-ip")?.trim() ||
-    "unknown"
-  );
+  return getClientIpFromHeaders(request.headers);
 }
 
 /**

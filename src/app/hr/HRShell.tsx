@@ -11,6 +11,7 @@ import { brand } from "@/lib/brand";
 const NAV = [
   { href: "/hr", label: "Dashboard", exact: true },
   { href: "/hr/users", label: "Utilizadores" },
+  { href: "/hr/users/import", label: "Importar CSV" },
   { href: "/hr/invites", label: "Convites" },
   { href: "/hr/projects", label: "Obras" },
   { href: "/hr/clients", label: "Clientes" },
@@ -18,6 +19,7 @@ const NAV = [
   { href: "/hr/emails", label: "Emails" },
   { href: "/hr/emails/log", label: "Registo de emails" },
   { href: "/hr/auditoria", label: "Auditoria" },
+  { href: "/hr/monitorizacao", label: "Monitorização" },
   { href: "/hr/notifications", label: "Notificações", badge: true },
   { href: "/hr/api-keys", label: "API Keys" },
   { href: "/hr/mcp", label: "MCP" },
@@ -56,7 +58,15 @@ export default function HRShell({
     window.location.assign("/auth/login");
   };
 
-  const isActive = (item: (typeof NAV)[0]) => (item.exact ? pathname === item.href : pathname.startsWith(item.href));
+  // Item ativo = correspondência mais específica (ex.: /hr/users/import não
+  // destaca também /hr/users; /hr/emails/log não destaca /hr/emails).
+  const activeHref = NAV.reduce<string | null>((best, item) => {
+    const matches = item.exact ? pathname === item.href : pathname.startsWith(item.href);
+    if (!matches) return best;
+    if (!best) return item.href;
+    return item.href.length > best.length ? item.href : best;
+  }, null);
+  const isActive = (item: (typeof NAV)[0]) => activeHref === item.href;
 
   return (
     <div className="min-h-screen flex">

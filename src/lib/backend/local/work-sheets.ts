@@ -38,6 +38,7 @@ import type {
   WorkSheetInput,
 } from "../types";
 import { optionalDate, optionalTime, optionalUuid, requireDate, requireString, requireUuid } from "../validation";
+import { validateSheet } from "@/lib/utils";
 import type { DbExecutor } from "./executor";
 import { toProjectSummary, toWorkEntryDTO, toWorkSheetDTO } from "./mappers";
 
@@ -175,6 +176,26 @@ function entryUpdateValues(input: WorkEntryInput) {
   if (f.start_time !== undefined) values.startTime = f.start_time;
   if (f.end_time !== undefined) values.endTime = f.end_time;
   return values;
+}
+
+/**
+ * Validação server-side das entradas (regra partilhada com a UI em
+ * `validateSheet`): start < end, sem horas em falta, sem duplicados
+ * `(day, shift)` e sem sobreposição manhã/tarde. Deve ser chamada dentro da
+ * transação depois de aplicar as alterações: em erro, a transação faz rollback.
+ */
+function assertValidSheetEntries(
+  rows: { day: string; shift: string; startTime: string | null; endTime: string | null }[]
+): void {
+  const problem = validateSheet(
+    rows.map((row) => ({
+      day: row.day,
+      shift: row.shift,
+      start_time: row.startTime,
+      end_time: row.endTime,
+    }))
+  );
+  if (problem) throw new ValidationError(problem);
 }
 
 async function projectSummary(db: DbExecutor, projectId: string | null): Promise<ProjectSummaryDTO | null> {
@@ -488,6 +509,7 @@ async function createSheetInternal(
         entries.push(row);
       }
     }
+    assertValidSheetEntries(entries);
     return { sheet, entries };
   } catch (error) {
     if (isUniqueViolation(error, "work_sheets_worker_week_project_unique")) {
@@ -624,6 +646,7 @@ async function upsertEntriesInternal(
     }
   }
   const rows = await db.select().from(workEntries).where(eq(workEntries.sheetId, sheet.id));
+  assertValidSheetEntries(rows);
   return sortEntryRows(rows);
 }
 

@@ -14,6 +14,7 @@ import { ForbiddenError, NotImplementedError, UnauthenticatedError } from "@/lib
 import { getBackend } from "@/lib/backend";
 import { getConfig } from "@/lib/config";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { getClientIpFromHeaders } from "@/lib/client-ip";
 import type { UserRole } from "@/lib/types";
 
 function assertLocalBackend(): void {
@@ -68,7 +69,7 @@ export async function requireActor(): Promise<Actor> {
 
 /** Autentica API key via `Authorization: Bearer <key>` (com rate limit por IP). */
 export async function getApiKeyActor(request: Request): Promise<Actor | null> {
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || "unknown";
+  const ip = getClientIpFromHeaders(request.headers);
   const rl = checkRateLimit(`api:${ip}`, 60, 60_000);
   if (!rl.allowed) return null;
 

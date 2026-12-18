@@ -7,12 +7,11 @@
  *
  * O ramo cloud (legado, Supabase) mantem-se inalterado.
  */
-import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { isLocalMode, getConfig } from "@/lib/config";
 import { getBackend } from "@/lib/backend";
 import { toHttpError } from "@/lib/backend/http";
-import { ValidationError } from "@/lib/backend/errors";
+import { checkAdminDeletePassword } from "@/lib/admin-delete";
 import { authenticateApiKey as authenticateCloud } from "@/lib/supabase/api-auth";
 import {
   authenticateApiV1,
@@ -32,13 +31,6 @@ function includeProjectsFrom(searchParams: URLSearchParams): boolean {
     .split(",")
     .map((part) => part.trim())
     .includes("projects");
-}
-
-function timingSafeEqualText(a: string, b: string): boolean {
-  const ab = Buffer.from(a, "utf8");
-  const bb = Buffer.from(b, "utf8");
-  if (ab.length !== bb.length) return false;
-  return crypto.timingSafeEqual(ab, bb);
 }
 
 export async function GET(request: Request, { params }: { params: { id: string } }) {
@@ -113,15 +105,6 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
     try {
       const actor = await authenticateApiV1(request, { admin: true });
       const expected = getConfig().adminDeletePassword;
-      if (!expected) {
-        return NextResponse.json(
-          {
-            error: "ADMIN_DELETE_PASSWORD não configurada. Defina-a no ambiente para permitir eliminações.",
-            code: "CONFIG",
-          },
-          { status: 503, headers: NO_STORE_HEADERS }
-        );
-      }
       const body = await readOptionalJsonObject(request);
       const bodyCandidates = [body.password, body.admin_delete_password, body.adminDeletePassword];
       const bodyPassword = bodyCandidates.find(
@@ -130,11 +113,11 @@ export async function DELETE(request: Request, { params }: { params: { id: strin
       const headerPassword =
         request.headers.get("x-admin-delete-password") || request.headers.get("x-admin-password") || "";
       const candidate = bodyPassword ? bodyPassword.trim() : headerPassword.trim();
-      if (!candidate) throw new ValidationError("Password de confirmação obrigatória.");
-      if (!timingSafeEqualText(candidate, expected)) {
+      const check = checkAdminDeletePassword(expected, candidate);
+      if (!check.ok) {
         return NextResponse.json(
-          { error: "Password de confirmação inválida.", code: "FORBIDDEN" },
-          { status: 403, headers: NO_STORE_HEADERS }
+          { error: check.message, code: check.code },
+          { status: check.status, headers: NO_STORE_HEADERS }
         );
       }
       await getBackend().deleteUser(actor, params.id);

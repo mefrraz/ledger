@@ -34,10 +34,21 @@ export function optionalString(value: unknown, field: string, options: { max?: n
   return trimmed;
 }
 
+const LOGO_HOST_RE =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const PRIVATE_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home", ".arpa"];
+
 /**
- * Valida `logo_url`: aceita URL `http(s)` absoluto ou caminho local começado
- * por `/` (ex.: `/api/storage/branding/logo.png`); vazio/null limpa o valor.
- * Rejeita `javascript:`, `data:`, `//host` e espaços/carateres de controlo.
+ * `logo_url` é renderizado com `next/image`. Para evitar open redirect/SSRF e
+ * URLs que o otimizador do Next não aceita (o `remotePatterns` só permite
+ * `https://`), aceitam-se apenas:
+ * - caminhos locais seguros (`/...`, sem `//`, sem `\`, sem `..`, sem
+ *   espaços/controlo; `/api/` apenas sob `/api/storage/`);
+ * - URLs `https://` absolutos com hostname público (sem userinfo, sem IP
+ *   literal, sem `localhost`/`.local`/`.internal` etc.; o mesmo domínio é
+ *   servido pelo proxy de imagens do Next).
+ * Rejeita `http://`, `javascript:`, `data:`, `ftp:`, `//host`, `/\host`,
+ * hosts privados/locais e credenciais no URL. Vazio/null limpa o valor.
  */
 export function optionalLogoUrl(value: unknown, field = "logo_url"): string | null {
   if (value === undefined || value === null) return null;
@@ -45,12 +56,28 @@ export function optionalLogoUrl(value: unknown, field = "logo_url"): string | nu
   const trimmed = value.trim();
   if (!trimmed) return null;
   if (trimmed.length > 2048) throw new ValidationError(`Campo ${field} excede 2048 caracteres.`);
-  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) {
-    throw new ValidationError(`Campo ${field} inválido (sem espaços nem carateres de controlo).`);
+  if (/[\u0000-\u001f\u007f\s\\]/.test(trimmed)) {
+    throw new ValidationError(`Campo ${field} inválido (sem espaços, barras invertidas nem carateres de controlo).`);
   }
   if (trimmed.startsWith("/")) {
     if (trimmed.startsWith("//")) {
-      throw new ValidationError(`Campo ${field} inválido (URL http(s) ou caminho local esperado).`);
+      throw new ValidationError(`Campo ${field} inválido (URL https pública ou caminho local seguro esperado).`);
+    }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(trimmed);
+    } catch {
+      throw new ValidationError(`Campo ${field} inválido (caminho local mal codificado).`);
+    }
+    if (
+      decoded.startsWith("//") ||
+      decoded.includes("\\") ||
+      decoded.split("/").some((segment) => segment === "..")
+    ) {
+      throw new ValidationError(`Campo ${field} inválido (caminho local inseguro).`);
+    }
+    if (decoded.startsWith("/api/") && !decoded.startsWith("/api/storage/")) {
+      throw new ValidationError(`Campo ${field} inválido (caminho local deve ser estático ou /api/storage/...).`);
     }
     return trimmed;
   }
@@ -58,10 +85,26 @@ export function optionalLogoUrl(value: unknown, field = "logo_url"): string | nu
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new ValidationError(`Campo ${field} inválido (URL http(s) ou caminho local esperado).`);
+    throw new ValidationError(`Campo ${field} inválido (URL https pública ou caminho local seguro esperado).`);
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new ValidationError(`Campo ${field} inválido (URL http(s) ou caminho local esperado).`);
+  if (parsed.protocol !== "https:") {
+    throw new ValidationError(`Campo ${field} inválido (apenas https:// ou caminho local).`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new ValidationError(`Campo ${field} inválido (credenciais no URL não são permitidas).`);
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    !hostname ||
+    hostname.endsWith(".") ||
+    hostname.startsWith("[") ||
+    hostname.includes(":") ||
+    hostname === "localhost" ||
+    /^[\d.]+$/.test(hostname) ||
+    PRIVATE_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix)) ||
+    !LOGO_HOST_RE.test(hostname)
+  ) {
+    throw new ValidationError(`Campo ${field} inválido (hostname público esperado).`);
   }
   return trimmed;
 }

@@ -12,7 +12,7 @@ export async function POST(request: Request) {
   if (isLocalMode()) return localSetPassword(request);
 
   // Modo cloud (legado): Supabase.
-  const ip = request.headers.get("x-forwarded-for") || "unknown";
+  const ip = getClientIp(request.headers);
   const rl = checkRateLimit(`set-password:${ip}`, 5, 60_000);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Demasiadas tentativas. Tente novamente mais tarde." }, { status: 429 });

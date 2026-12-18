@@ -1,16 +1,32 @@
-import type { WorkEntry } from "@/lib/types";
+const TIME_RE = /^(\d{2}):(\d{2})(?::(\d{2}))?$/;
+
+/**
+ * Converte HH:MM ou HH:MM:SS em minutos desde a meia-noite. Segundos são
+ * aceites mas ignorados (a granularidade de cálculo é o minuto, tal como na
+ * UI). Devolve null para valores vazios ou inválidos.
+ */
+export function parseTimeToMinutes(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const match = TIME_RE.exec(value.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
 
 /**
  * Calcula o total de minutos a partir de uma lista de entradas de trabalho.
+ * Ignora entradas sem horas completas, com
+ * formato inválido ou com fim <= início (nunca devolve valores negativos);
+ * alinhado com a validação do servidor (`validateSheet` / work-sheets).
  */
 export function calcMinutes(entries: { start_time?: string | null; end_time?: string | null }[]): number {
   return entries.reduce((sum, entry) => {
-    if (entry.start_time && entry.end_time) {
-      const [sh, sm] = entry.start_time.split(":").map(Number);
-      const [eh, em] = entry.end_time.split(":").map(Number);
-      return sum + (eh * 60 + em) - (sh * 60 + sm);
-    }
-    return sum;
+    const start = parseTimeToMinutes(entry.start_time);
+    const end = parseTimeToMinutes(entry.end_time);
+    if (start === null || end === null || end <= start) return sum;
+    return sum + (end - start);
   }, 0);
 }
 
@@ -53,39 +69,77 @@ const DAY_LABELS: Record<string, string> = {
   saturday: "Sábado",
 };
 
+export interface SheetEntryLike {
+  day?: string | null;
+  shift?: string | null;
+  start_time?: string | null;
+  end_time?: string | null;
+}
+
+const SHIFT_LABELS: Record<string, string> = { morning: "manhã", afternoon: "tarde" };
+
 /**
- * Valida os turnos de uma folha. Devolve a primeira mensagem de erro encontrada
- * (hora em falta, início >= fim, ou sobreposição manhã/tarde), ou null se válido.
+ * Valida os turnos/entradas de uma folha (regra única usada no cliente e no
+ * servidor). Devolve a primeira mensagem de erro encontrada ou null:
+ * - `(day, shift)` duplicado;
+ * - hora em falta (só início ou só fim), formato inválido ou início >= fim;
+ * - sobreposição manhã/tarde no mesmo dia (fim da manhã > início da tarde).
  * @param entries entradas da folha
  * @param skippedKeys conjunto de chaves "day-shift" marcadas como "não trabalhei"
  */
-export function validateSheet(entries: WorkEntry[], skippedKeys: Set<string> = new Set()): string | null {
+export function validateSheet(
+  entries: SheetEntryLike[],
+  skippedKeys: Set<string> = new Set()
+): string | null {
   const days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const key = `${entry.day ?? ""}-${entry.shift ?? ""}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  for (const entry of entries) {
+    const day = entry.day ?? "";
+    const shift = entry.shift ?? "";
+    const label = DAY_LABELS[day] || day;
+    const shiftLabel = SHIFT_LABELS[shift] || shift;
+    const key = `${day}-${shift}`;
+    if ((counts.get(key) ?? 0) > 1) {
+      return `${label} (${shiftLabel}): entrada duplicada para este dia e turno.`;
+    }
+    if (skippedKeys.has(key)) continue;
+    const startRaw = entry.start_time ?? "";
+    const endRaw = entry.end_time ?? "";
+    if (startRaw && !endRaw) {
+      return `${label} (${shiftLabel}): hora de fim obrigatória.`;
+    }
+    if (endRaw && !startRaw) {
+      return `${label} (${shiftLabel}): hora de início obrigatória.`;
+    }
+    if (startRaw && endRaw) {
+      const start = parseTimeToMinutes(startRaw);
+      const end = parseTimeToMinutes(endRaw);
+      if (start === null || end === null) {
+        return `${label} (${shiftLabel}): hora inválida (use HH:MM).`;
+      }
+      if (start >= end) {
+        return `${label} (${shiftLabel}): hora de início deve ser anterior à de fim.`;
+      }
+    }
+  }
 
   for (const day of days) {
     const morning = entries.find((e) => e.day === day && e.shift === "morning");
     const afternoon = entries.find((e) => e.day === day && e.shift === "afternoon");
     if (!morning || !afternoon) continue;
-
     const label = DAY_LABELS[day] || day;
-
-    for (const shift of [morning, afternoon]) {
-      if (skippedKeys.has(`${day}-${shift.shift}`)) continue;
-      if (shift.start_time && !shift.end_time) {
-        return `${label} (${shift.shift === "morning" ? "manhã" : "tarde"}): hora de fim obrigatória.`;
-      }
-      if (shift.end_time && !shift.start_time) {
-        return `${label} (${shift.shift === "morning" ? "manhã" : "tarde"}): hora de início obrigatória.`;
-      }
-      if (shift.start_time && shift.end_time && shift.start_time >= shift.end_time) {
-        return `${label} (${shift.shift === "morning" ? "manhã" : "tarde"}): hora de início deve ser anterior à de fim.`;
-      }
-    }
 
     const morningSkipped = skippedKeys.has(`${day}-morning`);
     const afternoonSkipped = skippedKeys.has(`${day}-afternoon`);
     if (!morningSkipped && !afternoonSkipped && morning.end_time && afternoon.start_time) {
-      if (morning.end_time > afternoon.start_time) {
+      const morningEnd = parseTimeToMinutes(morning.end_time);
+      const afternoonStart = parseTimeToMinutes(afternoon.start_time);
+      if (morningEnd !== null && afternoonStart !== null && morningEnd > afternoonStart) {
         return `${label}: turnos sobrepostos. Fim da manhã (${morning.end_time}) deve ser ≤ início da tarde (${afternoon.start_time}).`;
       }
     }

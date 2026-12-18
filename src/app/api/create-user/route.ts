@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   if (isLocalMode()) return localCreateUser(request);
 
   // Modo cloud (legado): Supabase Admin API + Gmail.
-  const ip = request.headers.get("x-forwarded-for") || "unknown";
+  const ip = getClientIp(request.headers);
   const rl = checkRateLimit(`create-user:${ip}`, 20, 3600_000);
   if (!rl.allowed) {
     return NextResponse.json({ error: "Demasiados convites. Tente novamente mais tarde." }, { status: 429 });

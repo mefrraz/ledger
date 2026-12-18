@@ -14,7 +14,7 @@
  */
 import { getConfig, type AppConfig } from "@/lib/config";
 import { getDb, type Database } from "@/lib/db";
-import type { EmailService } from "@/lib/email";
+import { getEmailService, type EmailService } from "@/lib/email";
 import { requireAdmin, type Actor } from "@/lib/backend/authz";
 import {
   claimScheduledRun,
@@ -27,6 +27,7 @@ import { runLocalCron, type LocalCronResult } from "./local";
 import type { EmailAutomationRunStatus } from "@/lib/types";
 import { recordAudit } from "@/lib/audit";
 import { SYSTEM_ACTOR } from "@/lib/backend/authz";
+import { recordScheduledCronOutcome } from "@/lib/monitoring";
 
 export type AutomationRunMode = "scheduled" | "manual";
 
@@ -252,6 +253,24 @@ export async function runScheduledCron(
       detail,
       slot: due.slot,
     });
+    try {
+      await recordScheduledCronOutcome({
+        db,
+        config,
+        email: options.emailService ?? getEmailService(),
+        outcome: {
+          status,
+          detail,
+          previousStatus: effective.row?.lastRunStatus ?? null,
+          at: now,
+        },
+      });
+    } catch (alertError) {
+      console.error(
+        "[cron] erro ao registar resultado/alerta da execução agendada:",
+        errorMessage(alertError)
+      );
+    }
     return {
       ...result,
       mode: "scheduled",
@@ -276,6 +295,24 @@ export async function runScheduledCron(
       console.error(
         "[cron] erro ao registar estado da execução agendada:",
         errorMessage(recordError)
+      );
+    }
+    try {
+      await recordScheduledCronOutcome({
+        db,
+        config,
+        email: options.emailService ?? getEmailService(),
+        outcome: {
+          status: "error",
+          detail: `Erro: ${message}`,
+          previousStatus: effective.row?.lastRunStatus ?? null,
+          at: now,
+        },
+      });
+    } catch (alertError) {
+      console.error(
+        "[cron] erro ao registar alerta de falha da execução agendada:",
+        errorMessage(alertError)
       );
     }
     throw error;

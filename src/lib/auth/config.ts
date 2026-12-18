@@ -9,6 +9,7 @@ import Credentials from "next-auth/providers/credentials";
 import type { UserRole } from "@/lib/types";
 import { RateLimitError } from "@/lib/backend/errors";
 import { recordAudit } from "@/lib/audit";
+import { getClientIpFromHeaders } from "@/lib/client-ip";
 import { getAuthService } from "./service";
 import { secureCookiesFromEnv } from "./cookies";
 
@@ -26,11 +27,12 @@ type AuthJwtFields = {
   sid?: string;
 };
 
-/** IP do cliente a partir dos headers (atrás de proxy: x-forwarded-for). */
+/**
+ * IP do cliente a partir dos headers: `X-Real-IP` (definido pelo NPM) ou o
+ * último salto válido de `X-Forwarded-For`; nunca o primeiro valor do XFF.
+ */
 export function getClientIp(headers: Headers): string {
-  const forwarded = headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]?.trim() || "unknown";
-  return headers.get("x-real-ip")?.trim() || "unknown";
+  return getClientIpFromHeaders(headers);
 }
 
 export const authConfig: NextAuthConfig = {

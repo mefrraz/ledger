@@ -29,6 +29,7 @@ import {
   type JsonEmailTransport,
 } from "./transport";
 import {
+  cronAlertEmail,
   customEmail,
   emailVerificationEmail,
   fridayReminderEmail,
@@ -105,6 +106,17 @@ export interface EmailService {
     meta?: EmailSendMeta
   ): Promise<SendResult>;
   sendFridayReminder(input: { to: string; fullName: string }, meta?: EmailSendMeta): Promise<SendResult>;
+  /** Alerta operacional ao admin quando o cron falha de forma persistente. */
+  sendCronAlert(
+    input: {
+      to: string;
+      consecutiveFailures: number;
+      lastStatus: string;
+      lastDetail?: string | null;
+      lastRunAt: Date;
+    },
+    meta?: EmailSendMeta
+  ): Promise<SendResult>;
   sendCustom(
     input: {
       to: string;
@@ -296,6 +308,14 @@ export function createEmailService(
     },
     sendFridayReminder({ to, fullName }, meta) {
       return sendRenderedAs(to, fridayReminderEmail(config, { fullName }), "friday_reminder", meta);
+    },
+    sendCronAlert({ to, consecutiveFailures, lastStatus, lastDetail, lastRunAt }, meta) {
+      return sendRenderedAs(
+        to,
+        cronAlertEmail(config, { consecutiveFailures, lastStatus, lastDetail, lastRunAt }),
+        "cron_alert",
+        meta
+      );
     },
     sendCustom({ to, subject, bodyText, vars }, meta) {
       return sendRenderedAs(to, customEmail(config, { subject, bodyText, vars }), "custom", meta);

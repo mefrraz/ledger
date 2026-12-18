@@ -18,6 +18,7 @@ export type BackendErrorCode =
   | "TOKEN_USED"
   | "PASSWORD_POLICY"
   | "NOT_IMPLEMENTED"
+  | "PAYLOAD_TOO_LARGE"
   | "INTERNAL";
 
 export class BackendError extends Error {
@@ -94,6 +95,13 @@ export class TokenInvalidError extends BackendError {
 export class NotImplementedError extends BackendError {
   constructor(message = "Operação não implementada.") {
     super("NOT_IMPLEMENTED", message, 501);
+  }
+}
+
+/** Pedido/ficheiro acima do limite permitido (HTTP 413). */
+export class PayloadTooLargeError extends BackendError {
+  constructor(message = "Pedido demasiado grande.") {
+    super("PAYLOAD_TOO_LARGE", message, 413);
   }
 }
 

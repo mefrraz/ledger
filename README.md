@@ -8,7 +8,7 @@ Plataforma de gestão de folhas de serviço semanais, preparada para instalaçã
 
 A aplicação é genérica e **white-label**: a marca (nome, logótipo, favicon e cores) é definida por variáveis de ambiente e ficheiros em `public/`. O repositório é entregue com a marca neutra **Ledger**, sem referências a empresas, domínios ou serviços externos.
 
-**Versão atual:** v10.10 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
+**Versão atual:** v10.12 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
 
 > **Método oficial de instalação:** Docker Compose. Ver o guia completo em [`docs/LOCAL.md`](docs/LOCAL.md).
 
@@ -99,6 +99,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 |---|---|
 | Dashboard | Estatísticas, submissões e pendentes |
 | Gestão de utilizadores | Criar, editar, eliminar e convidar |
+| Importar trabalhadores (v10.12) | `/hr/users/import`: modelo CSV, mapeamento de colunas, pré-visualização, confirmação parcial/idempotente, convites ou links de fallback e resultado por linha; limite 500 linhas/2 MB |
 | Sessões de login | Listar sessões por utilizador e revogar uma ou todas em `/hr/users/[id]` (JWT revalidado na BD) |
 | Estado da conta e segurança | Estado da conta na API (`onboarded`, `last_login_at`, `invite_status`, `last_invite_at`, `email_verified_at`); política de password (10 a 128, 3 de 4 tipos) |
 | Verificação de email | `email_verified_at`, tokens de uso único (24 h), página `/auth/verify-email`, reenvio pelo admin/trabalhador; o login não é bloqueado por email não verificado |
@@ -112,6 +113,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Emails | Templates, envio em massa e lembretes |
 | Registo de emails | Tentativas de envio (`sent`/`failed`/`skipped`), provider, erro seguro e ator/contexto em `/hr/emails/log` |
 | Emails automáticos | Agenda cron configurável, ativar/desativar, pré-visualização, estado do transporte e última execução em `/hr/settings` |
+| Monitorização (v10.12) | `/hr/monitorizacao`: transporte, última execução do cron, falhas consecutivas, últimos envios falhados (`email_log`), contagens das últimas 24 h e alertas `cron.run.alert`; alerta por email único após 3 falhas agendadas consecutivas, sem loops com SMTP em baixo |
 | API Keys | Chaves para API REST e MCP |
 
 ### Integração (API + MCP)
@@ -119,6 +121,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Funcionalidade | Descrição |
 |---|---|
 | API REST | `/api/v1` para trabalhadores, folhas, clientes, obras e validação |
+| Importação CSV na API (v10.12) | `POST /api/v1/import/trabalhadores` (chave `admin`), `dry_run` por omissão, `mapping`/`file_name`, limite 2 MB/500 linhas, `201`/`200`/`400`/`413`/`501`; auditoria `import.workers` sem tokens |
 | Folhas na API (v10.8) | `GET /api/v1/folhas` com `submitted_at`, `updated_at`, `hours`, `worker.external_ref` e `project` (`client_id`/`client_name`); filtros `status`, `week_start`, `since`, `limit` (máx. 200) e `offset`; resposta mais recente primeiro |
 | Clientes e obras na API (v10.10) | `POST`/`PATCH`/`DELETE /api/v1/clientes` e `POST`/`PATCH`/`DELETE /api/v1/obras` com chave `admin` (`read` -> `403`), validações, `no-store`, auditoria e guardas de eliminação (`409`); corpo `{ok:true, cliente|obra}` e erros `{error, code}` |
 | Listagem de clientes/obras | `GET /api/v1/clientes` e `GET /api/v1/obras` mantêm os campos atuais e acrescentam `projects_count`/`sheets_count`, `updated_at`, `q`, `sort`/`order` e (`obras`) `client_id`; ordenação por omissão mantém-se por nome |
@@ -129,6 +132,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Servidor MCP | `/api/mcp` com ferramentas tipadas para clientes MCP |
 | API keys | Hash SHA-256, revogáveis e com permissões por role |
 | Rate limiting | 60 pedidos por minuto por IP |
+| Health estendido (v10.12) | `GET /api/health` mantém 200/503 e acrescenta `checks` (`db`/`email`/`cron`) e `cron` (`last_run_*`, `consecutive_failures`, `stale`, `state`), sem segredos; falha de cron não devolve 503 |
 
 ### Email, convites e fallback
 
@@ -255,6 +259,7 @@ src/
 ├── app/
 │   ├── api/
 │   │   ├── v1/                    # API REST publica
+│   │   ├── hr/                    # Rotas de sessao da UI admin (importacao CSV)
 │   │   ├── mcp/                   # Servidor MCP
 │   │   ├── cron/                  # Notificacoes e emails automaticos agendados
 │   │   └── health/                # Healthcheck (/api/health)
@@ -295,6 +300,9 @@ docs/
 - Sessões de login registadas em `user_sessions`, revalidadas em cada acesso e revogáveis (uma ou todas) no painel; JWTs legados sem `sid` são adotados sem forçar logout em massa.
 - Password: 10 a 128 caracteres e pelo menos 3 de 4 tipos (minúsculas, maiúsculas, números, símbolos); contas existentes não são invalidadas até alterarem a password.
 - Auditoria central em `audit_log` (`/hr/auditoria`, leitura apenas) com detalhe sanitizado; retenção recomendada de 365 dias e limpeza manual via `scripts/prune-audit-log.mjs`.
+- IP do cliente atrás do proxy (`X-Real-IP` do NPM ou último salto válido de `X-Forwarded-For`; o primeiro XFF é ignorado) em rate limit e auditoria; a app deve ficar atrás do reverse proxy.
+- Último admin/RH **ativo** protegido de forma atómica (admins/RH desativados não contam); eliminação exige `ADMIN_DELETE_PASSWORD` no REST e no MCP.
+- Horários/entradas validados no servidor (`start<end`, sem duplicados dia/turno nem sobreposição manhã/tarde); `logo_url` só aceita `https://` público ou caminho local seguro (`http://`, `/\host`, IPs/hosts locais e credenciais rejeitados).
 - O Postgres não é exposto fora da rede dos contentores; a app corre com utilizador não-root.
 - Gere `AUTH_SECRET`, `CRON_SECRET` e `POSTGRES_PASSWORD` antes do primeiro arranque.
 - Para exposição na Internet, coloque um reverse proxy com TLS (por exemplo Caddy, Nginx ou Traefik) à frente da porta da app e defina `APP_BIND=127.0.0.1`.
@@ -303,6 +311,19 @@ docs/
 ---
 
 ## Versão e estado
+
+### v10.12 (18/12/2026)
+
+- **Importação CSV de trabalhadores**: página admin/RH `/hr/users/import` (menu **Importar CSV** e botão em `/hr/users`), com descarga do modelo (`/api/hr/import/trabalhadores/modelo`), escolha de ficheiro UTF-8 (`,` ou `;`, aspas RFC 4180), mapeamento de colunas (`full_name`, `email`, `external_ref`, `projects`; colunas desconhecidas ignoradas; `role` não importável), pré-visualização (primeiras 50 linhas + erros/avisos + totais; nada é escrito) e confirmação com resultado por linha. Limites: 500 linhas de dados / 2 MB / 50 colunas / 50 obras por linha. `projects` aceita nomes de obras ou IDs UUID separados por `|`; nomes ambíguos exigem ID.
+- **Criação e convites**: contas sempre `worker`, ligadas por `external_ref` (nunca por email) e com obras; criação via `AuthService.provisionInvite` e serviço de email atual, com convite enviado ou `url` de fallback (`/auth/set-password?token=...`) e erro seguro. Operação **parcial** (linhas válidas são criadas) e **idempotente** (reenvio não duplica contas/convites; email/`external_ref` já existentes ficam em erro individual; contas existentes nunca são alteradas). Auditoria `import.workers` por lote (`entity_type=import`, `batch_id`, contagens, ficheiro sanitizado, duração) + `user.create`/`invite.create` por conta e `email_log` por convite; tokens/URLs nunca em `audit_log` nem logs.
+- **API admin**: `POST /api/v1/import/trabalhadores` com chave `admin` (`read` -> `403`, sem chave -> `401`), corpo JSON `{csv, dry_run?, commit?, mode?, mapping?, file_name?}`; `dry_run` é `true` por omissão; `201` quando cria contas, `200` na pré-visualização ou sem criação, `400` validação, `413 PAYLOAD_TOO_LARGE`, `501` no modo cloud. A UI usa a rota de sessão `POST /api/hr/import/trabalhadores` e o mesmo serviço (`src/lib/workers-import.ts`).
+- **Monitorização e alertas**: página admin/RH `/hr/monitorizacao` (menu **Monitorização**) com estado do transporte, última execução do cron e detalhe, falhas consecutivas, avisos de execuções em falta/agenda inválida, últimos envios falhados (`email_log`, erro sanitizado), contagens das últimas 24 h e alertas recentes. Após 3 execuções agendadas consecutivas com falha (`error`/`partial`), regista `cron.run.scheduled`/`cron.run.alert` em `audit_log` e tenta **um único** email `cron_alert` ao `ADMIN_EMAIL`, apenas com transporte configurado; não repete enquanto o SMTP estiver em baixo nem durante a mesma sequência; um sucesso regista recuperação (`cron.run.scheduled` `success`, `recovered_from`) e fecha a sequência. Sem loops nem migração de schema.
+- **Health estendido**: `GET /api/health` mantém os campos e códigos anteriores e, no modo local, acrescenta `checks` (`db`, `email`, `cron`) e `cron` (`enabled`, `last_run_at`, `last_run_status`, `last_run_mode`, `consecutive_failures`, `stale`, `state`). `state` é `ok`/`degraded`/`error`/`skipped`/`disabled`/`running`/`stale`/`unknown`; falhas de cron não devolvem 503 nem tornam o contentor unhealthy; nunca expõe segredos, destinatários, detalhes de erro ou `last_run_detail`. Modo cloud mantém a resposta anterior.
+- **Hardening de segurança (revisão v10.12)**: (A1) IP do cliente resolvido por `X-Real-IP` (NPM) ou pelo **último** salto válido de `X-Forwarded-For`, nunca pelo primeiro, em rate limit e auditoria; (M1) guarda de último admin/RH **ativo** (admins/RH desativados não contam) atómica com `pg_advisory_xact_lock` em role/disable/delete, testada com concorrência; (M4) validação server-side de entradas (`start<end`, horas em falta/inválidas, duplicados `(day, shift)`, sobreposição manhã/tarde) com rollback e `calcMinutes` consistente (nunca negativo) em UI/API/cron/MCP; (M6) `logo_url` restrito a `https://` público ou caminho local seguro, rejeitando `http://`, `/\host`, credenciais, IPs/hosts locais e `..`; (M8) MCP `apagar_trabalhador`/lote exigem a mesma `ADMIN_DELETE_PASSWORD` do REST (tempo constante) e o lote devolve erros por item; `criar_obra`/`criar_obras_em_massa` exigem `cliente_id` existente e `editar_obra` não remove o cliente, alinhados com o REST. Detalhe em `docs/LOCAL.md` (secção 17), `docs/API.md` e `docs/MCP.md`.
+- **Sem migração e sem alterações externas**: a v10.12 não altera o schema nem variáveis de ambiente obrigatórias; o `.env`, DSH, n8n, `eqx_hr`, Paperless e scripts de backup externos não são tocados. Backup/restauro de produção e e2e são executados externamente pelo root, com confirmação (procedimento em `docs/LOCAL.md`, secções 8 e 17). Não foi feito commit, tag, push, build Docker, deploy ou reinício de contentores nesta fase.
+- **Testes**: 222 testes (24 ficheiros), incluindo 35 novos unitários (`csv-import`, `import-http`, `security-hardening`) e 26 novos testes de integração em Postgres 16 descartável para importação (quoting/delimitadores/encoding/limites, mapeamento, validação, duplicados, parcial/idempotência, convites `json`/fallback/falha SMTP, auditoria sem tokens, permissões, API v1, rota de sessão/template/página), monitorização, alertas persistentes (SMTP em baixo, recuperação e novo alerta), health, render de `/hr/monitorizacao` e hardening (A1 rate limit/auditoria, M1 admin desativado/concorrência, M4 horas/rollback, M6 `logo_url`, M8 MCP); `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` e smoke HTTP local com BD/servidor temporários.
+
+**Fora do âmbito v10.12:** importação/monitorização/health estendido no modo cloud (mantém `501`/resposta anterior); UI de importação no DSH; atualização de contas existentes por importação; importação de `role` ou associação por email; alertas por SMS/push ou integração com serviços externos; retry automático de emails de alerta com SMTP em baixo; 2FA/permissões multi-RH/Monday/push; backup/e2e externos (root).
 
 ### v10.10 (18/12/2026)
 
@@ -369,6 +390,10 @@ docs/
 - **Modo cloud**: preservado e compilado, sem validação contra Supabase real.
 - **Múltiplas réplicas**: rate limit em memória; usar Redis/proxy se houver mais de uma instância.
 - **Eliminar conta no DSH**: a interface de Colaboradores do DSH usa desativar/reativar; no Ledger, `/hr/users/[id]` já permite eliminar (com `ADMIN_DELETE_PASSWORD` e guardas para contas com folhas/obras) ou desativar.
+- **Importação CSV e monitorização no modo cloud**: a importação, a página `/hr/monitorizacao` e os campos `checks`/`cron` do health só existem no modo local; o cloud mantém `501` e a resposta anterior do health.
+- **Importação CSV (limites operacionais)**: as linhas são processadas sequencialmente (uma conta e um convite por linha), pelo que lotes grandes podem demorar; a importação não atualiza contas existentes nem associa contas por email; contas existentes e duplicados ficam em erro individual. O e2e/backup de produção é externo e não foi executado por esta fase.
+- **Alertas de cron**: um único email por sequência de 3 falhas agendadas consecutivas, apenas com transporte configurado; com o SMTP em baixo o alerta fica registado em `audit_log`/`email_log` (falha) e não é repetido. O `state` do cron no `/api/health` é informativo e não altera o estado do contentor.
+- **Hardening v10.12**: A1/M6 aplicam-se ao modo local (o cloud legado mantém a resolução de IP/validação antigas); M1/M4 aplicam-se ao backend local (o cloud não tem guardas equivalentes); M8 aplica-se ao MCP local. Entradas legadas com horários inválidos/sobrepostos passam a ser rejeitadas quando a folha for atualizada (corrigir/remover a entrada). A confiança no `X-Real-IP`/`X-Forwarded-For` depende do proxy (NPM): a porta da app não deve estar exposta diretamente, sob pena de falsificação de IP. O limite de 3 falhas/1 alerta e a validação de entradas são deliberadamente simples; não há migração de dados legados.
 
 ---
 

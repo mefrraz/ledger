@@ -9,19 +9,12 @@ import { getEmailService } from "@/lib/email";
 import { toHttpError } from "@/lib/backend/http";
 import { isAdminRole } from "@/lib/backend/authz";
 import { ForbiddenError, ValidationError } from "@/lib/backend/errors";
+import { calcMinutes } from "@/lib/utils";
 
 function formatHours(totalMinutes: number): string {
   const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
-}
-
-function minutesBetween(start: string | null, end: string | null): number {
-  if (!start || !end) return 0;
-  const [sh, sm] = start.split(":").map(Number);
-  const [eh, em] = end.split(":").map(Number);
-  if ([sh, sm, eh, em].some((n) => Number.isNaN(n))) return 0;
-  return Math.max(0, eh * 60 + em - (sh * 60 + sm));
 }
 
 export async function POST(request: Request) {
@@ -167,7 +160,7 @@ async function localSend(request: Request): Promise<NextResponse> {
       }
       const workerSheets = weekSheets.filter((s) => s.worker_id === w.id);
       const totalMins = workerSheets.reduce(
-        (sum, s) => sum + (s.work_entries ?? []).reduce((acc, e) => acc + minutesBetween(e.start_time, e.end_time), 0),
+        (sum, s) => sum + calcMinutes(s.work_entries ?? []),
         0
       );
       const obraAtual = obraByWorker.get(w.id) || workerSheets[0]?.project?.name || "-";

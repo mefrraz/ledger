@@ -23,14 +23,14 @@ Authorization: Bearer SUA_CHAVE
 
 **Permissões por role:**
 
-| Role | Leitura (`GET`) | Escrita (folhas, obras, clientes) | Gestão de colaboradores (criar/editar/convites/obras/eliminar) |
+| Role | Leitura (`GET`) | Escrita (folhas, obras, clientes) | Gestão de colaboradores (criar/editar/convites/obras/eliminar/importar CSV) |
 |---|---|---|---|
 | `read` | Sim | Não (403) | Não (403) |
 | `admin` | Sim | Sim | Sim |
 
 - Sem header `Authorization` (ou chave inválida/revogada): `401`.
 - Chave `read` em endpoints de escrita: `403`.
-- **Rate limiting:** 60 pedidos por minuto por IP. Ao exceder: `429` com header `Retry-After` (segundos). O contador é em memória (instância única); em múltiplas réplicas usar rate limit no proxy/Redis.
+- **Rate limiting:** 60 pedidos por minuto por IP. Ao exceder: `429` com header `Retry-After` (segundos). O IP é `X-Real-IP` (definido pelo NPM) ou o **último** salto válido de `X-Forwarded-For`; o primeiro valor do XFF (controlado pelo cliente) é ignorado. O contador é em memória (instância única); em múltiplas réplicas usar rate limit no proxy/Redis.
 - Respostas de operações administrativas (criar, editar, eliminar, convites, reset, obras e clientes) usam `Cache-Control: no-store`. No modo local, as listagens de clientes e obras também usam `no-store`.
 
 ### Erros
@@ -47,7 +47,8 @@ Formato padrão:
 | 401 | `UNAUTHENTICATED` | Chave em falta ou inválida |
 | 403 | `FORBIDDEN` | Chave `read` / sem permissão / password de eliminação errada |
 | 404 | `NOT_FOUND` | Trabalhador, cliente, obra ou recurso inexistente |
-| 409 | `CONFLICT` | Email, `external_ref` ou nome de cliente duplicado; eliminação bloqueada por obras, folhas ou atribuições; conta desativada; último admin/RH; conta por ativar |
+| 409 | `CONFLICT` | Email, `external_ref` ou nome de cliente duplicado; eliminação bloqueada por obras, folhas ou atribuições; conta desativada; último admin/RH ativo; conta por ativar |
+| 413 | `PAYLOAD_TOO_LARGE` | Ficheiro/pedido acima do limite (ex.: CSV de importação acima de 2 MB) |
 | 429 | `RATE_LIMITED` | Limite de pedidos excedido |
 | 500 | `INTERNAL` | Erro interno (sem detalhes internos) |
 | 501 | `NOT_IMPLEMENTED` | Endpoint administrativo disponível apenas no modo local (ex.: `POST`/`PATCH`/`DELETE` de clientes e obras) |
@@ -272,7 +273,7 @@ Resposta `200`:
 
 `verification` só está presente quando o email mudou. Se o envio falhar ou o transporte estiver desativado, `sent` é `false`, `url` contém o link para copiar (válido 24 horas, uso único) e `error` descreve o motivo (sem tokens nem segredos). O token de verificação nunca é guardado em claro nem registado em logs; a BD guarda apenas o SHA-256.
 
-Erros: `400` (UUID/campos inválidos, role), `401`, `403`, `404`, `409` (email/`external_ref` duplicado; último admin/RH).
+Erros: `400` (UUID/campos inválidos, role), `401`, `403`, `404`, `409` (email/`external_ref` duplicado; último admin/RH ativo).
 
 ### 4. Reenviar convite (admin)
 
@@ -412,6 +413,144 @@ O `url` é sempre devolvido ao chamador admin (fallback para copiar) e o token n
 
 ---
 
+## Importação CSV de trabalhadores (modo local, v10.12)
+
+Importação em lote de contas **worker** a partir de CSV, com `external_ref`, obras e convite por email (ou link de fallback). Existe apenas no modo local; no modo cloud responde `501`. A UI admin/RH correspondente é `/hr/users/import` (menu **Importar CSV**), que descarrega o modelo em `/api/hr/import/trabalhadores/modelo` e usa a rota de sessão `POST /api/hr/import/trabalhadores`; esta API `POST /api/v1/import/trabalhadores` usa chave API `admin` e o mesmo serviço.
+
+### Endpoint
+
+```http
+POST /api/v1/import/trabalhadores
+Authorization: Bearer <CHAVE_ADMIN>
+Content-Type: application/json
+```
+
+Requer chave `admin` (`read` -> `403`; sem chave/inválida -> `401`). Resposta com `Cache-Control: no-store`. O ramo cloud legado autentica a chave e responde `501 NOT_IMPLEMENTED`.
+
+Corpo:
+
+| Campo | Obrigatório | Descrição |
+|---|---|---|
+| `csv` | Sim | Conteúdo CSV em texto UTF-8 (máx. 2 MB; BOM opcional; separador `,` ou `;` detetado no cabeçalho). |
+| `dry_run` | Não | `true` (por omissão) = pré-visualização sem escrever; `false` = confirmar e criar contas. |
+| `commit` | Não | Alternativa a `dry_run`: `true` confirma (`dry_run=false`); `false` pré-visualiza. |
+| `mode` | Não | Alternativa: `"preview"`/`"dry_run"` ou `"commit"`. Valores contraditórios com `dry_run`/`commit` devolvem `400`. |
+| `mapping` | Não | Mapa campo -> índice de coluna (0-based), nome do cabeçalho ou `null` (ignorar). Chaves permitidas: `full_name`, `email`, `external_ref`, `projects`. |
+| `file_name` | Não | Nome do ficheiro, usado apenas na auditoria (sanitizado; sem diretórios; máx. 200). |
+
+Sem `mapping`, as colunas são detetadas pelo cabeçalho (insensível a maiúsculas/acentos/espaços; ex.: `full_name`, `nome`, `email`, `e-mail`, `external_ref`, `EQX_ID`, `projects`, `obras`). As colunas `full_name`, `email` e `external_ref` são obrigatórias; `projects` é opcional. Colunas desconhecidas são ignoradas; `role` não é importável (aviso; todas as contas são `worker`).
+
+### Formato e validação
+
+- **CSV**: aspas duplas RFC 4180 (campos com separadores, aspas escapadas `""` ou quebras de linha), `CRLF`/`LF`/`CR`, linhas vazias ignoradas. UTF-8 estrito: bytes inválidos devolvem `400`.
+- **Limites**: máximo **500 linhas de dados** e **2 MB** de CSV; corpo do pedido até 6 MB. Acima do limite: `400 VALIDATION` (linhas) ou `413 PAYLOAD_TOO_LARGE` (tamanho). No máximo 50 colunas e 50 obras por linha.
+- **`full_name`**: obrigatório, não vazio, máx. 200 caracteres; espaços colapsados.
+- **`email`**: obrigatório, formato válido, normalizado para minúsculas, máx. 320; único no ficheiro e na BD (comparação sem distinguir maiúsculas).
+- **`external_ref`**: obrigatório, não vazio, máx. 200; único no ficheiro e na BD (comparação sem distinguir maiúsculas, mais restritiva do que o índice da BD). É a ligação ao sistema externo; **nunca** se associa uma conta por email.
+- **`projects`**: opcional; nomes de obras ou IDs UUID separados por `|` (ex.: `Obra A|Obra B` ou `uuid-1|uuid-2`). Nomes comparados sem acentos/maiúsculas; nomes ambíguos (duas obras com o mesmo nome) exigem o ID; obras inexistentes são erro. Obras repetidas na mesma linha são deduplicadas com aviso.
+- **Duplicados no ficheiro**: todas as linhas envolvidas num email ou `external_ref` repetido ficam em erro com indicação das linhas.
+- **Contas existentes**: se o email ou `external_ref` já existir na BD, a linha fica em erro individual; a conta existente **não é alterada** (nem nome, nem email, nem `external_ref`, nem obras, nem password).
+- **Linhas com erro** não impedem as restantes: a operação é parcial.
+
+### Pré-visualização (`dry_run=true`)
+
+Devolve `200` sem escrever nada:
+
+```json
+{
+  "ok": true,
+  "dry_run": true,
+  "delimiter": ",",
+  "mapping": { "full_name": 0, "email": 1, "external_ref": 2, "projects": 3 },
+  "columns": [
+    { "index": 0, "header": "full_name", "field": "full_name", "ignored_reason": null },
+    { "index": 4, "header": "role", "field": null, "ignored_reason": "A importação cria apenas contas worker (role não é importável)." }
+  ],
+  "ignored_columns": ["role"],
+  "warnings": ["A coluna \"role\" (role) foi ignorada: a importação cria apenas contas worker."],
+  "limits": { "max_rows": 500, "max_bytes": 2097152, "preview_rows": 50 },
+  "summary": { "total_rows": 3, "valid_rows": 2, "error_rows": 1, "warning_rows": 0, "duplicate_rows": 0 },
+  "rows": [
+    {
+      "line": 2, "row_index": 1, "full_name": "João Silva", "email": "joao@example.com",
+      "external_ref": "EQX-0001", "projects_raw": ["Obra A"],
+      "project_ids": ["UUID-OBRA-A"],
+      "projects": [{ "id": "UUID-OBRA-A", "name": "Obra A", "number": "A" }],
+      "status": "valid", "errors": [], "warnings": [], "duplicate_in_file": false
+    }
+  ],
+  "error_rows": [{ "line": 4, "row_index": 3, "errors": ["Email inválido: \"nao-e-email\"."] }]
+}
+```
+
+- `rows` contém as primeiras 50 linhas (`preview_rows`); `error_rows` contém **todas** as linhas com erro; `summary` cobre o ficheiro completo.
+- `line` é a linha física do CSV (o cabeçalho é a linha 1); `row_index` é o índice da linha de dados (1-based).
+- A pré-visualização não cria contas, convites, emails nem auditoria.
+
+### Confirmação (`dry_run=false`, `commit=true` ou `mode=commit`)
+
+Revalida o ficheiro contra o estado atual da BD (a pré-visualização pode ter ficado desatualizada) e cria, linha a linha, as contas válidas via `AuthService.provisionInvite` + serviço de email. Resposta `201` se criou pelo menos uma conta; `200` se o lote foi processado sem criar nenhuma (ex.: todas as linhas em erro). Estrutura:
+
+```json
+{
+  "ok": true,
+  "dry_run": false,
+  "batch_id": "UUID",
+  "imported_at": "2026-12-18T17:00:00.000Z",
+  "delimiter": ",",
+  "mapping": { "full_name": 0, "email": 1, "external_ref": 2, "projects": 3 },
+  "columns": [],
+  "ignored_columns": [],
+  "warnings": [],
+  "limits": { "max_rows": 500, "max_bytes": 2097152, "preview_rows": 50 },
+  "summary": {
+    "total_rows": 3, "created": 2, "failed": 1,
+    "invite_sent": 2, "invite_fallback": 0, "warning_rows": 0
+  },
+  "rows": [
+    {
+      "line": 2, "row_index": 1, "full_name": "João Silva", "email": "joao@example.com",
+      "external_ref": "EQX-0001", "projects_raw": ["Obra A"],
+      "project_ids": ["UUID-OBRA-A"],
+      "projects": [{ "id": "UUID-OBRA-A", "name": "Obra A", "number": "A" }],
+      "status": "success", "errors": [], "warnings": [], "duplicate_in_file": false,
+      "user_id": "UUID-USER",
+      "invite": { "sent": true, "url": "http://localhost:3000/auth/set-password?token=..." }
+    },
+    {
+      "line": 4, "row_index": 3, "full_name": "Duplicado", "email": "existente@example.com",
+      "external_ref": "EQX-0003", "projects_raw": [], "project_ids": [], "projects": [],
+      "status": "error", "errors": ["Já existe um utilizador com este email."],
+      "warnings": [], "duplicate_in_file": false, "user_id": null, "invite": null
+    }
+  ]
+}
+```
+
+- **`status`**: `success` (conta criada) ou `error` (validação, conflito ou falha de criação; `invite`/`user_id` a `null`).
+- **`invite`**: `sent: true` quando o email de convite foi entregue pelo transporte configurado; `sent: false` quando o transporte está desativado/falhou, mantendo-se a conta criada e o `url` de fallback (`/auth/set-password?token=...`) para o admin copiar, com `error` seguro. O token nunca é registado em `audit_log` nem em logs; `email_log` regista `sent`/`failed`/`skipped` com erro sanitizado.
+- **Idempotência**: reenviar o mesmo CSV não duplica contas nem convites; as linhas cujo email ou `external_ref` já exista ficam em erro com indicação. Uma importação parcial pode ser corrigida e reenviada sem tocar nas contas já criadas.
+- **Auditoria**: cada confirmação regista `import.workers` em `audit_log` (`entity_type=import`, `entity_id=batch_id`, contagens, nome do ficheiro sanitizado, duração; sem emails, tokens ou URLs). Cada conta criada mantém os eventos `user.create`/`invite.create` (ator admin/RH ou `apiKey` admin); cada convite fica em `email_log` (`type=invite`).
+- **Limitações**: as linhas são processadas sequencialmente (uma conta e um convite por linha); lotes grandes podem demorar e devem ser divididos em conjuntos menores. O email de convite depende do transporte configurado (`EMAIL_TRANSPORT`); sem transporte, usar os URLs de fallback.
+
+### Exemplo de pré-visualização e confirmação
+
+```bash
+# Pré-visualização (dry_run por omissão)
+curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"csv":"full_name,email,external_ref,projects\nJoão Silva,joao@example.com,EQX-0001,Obra A|Obra B\n"}' \
+  http://localhost:3000/api/v1/import/trabalhadores
+
+# Confirmar
+curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"csv":"full_name,email,external_ref,projects\nJoão Silva,joao@example.com,EQX-0001,Obra A|Obra B\n","dry_run":false}' \
+  http://localhost:3000/api/v1/import/trabalhadores
+```
+
+---
+
 ## Folhas, clientes e obras
 
 ### Listar folhas
@@ -536,7 +675,7 @@ Content-Type: application/json
 Campos:
 
 - `name`: obrigatório, texto não vazio, máximo 200 caracteres; espaços nas pontas são removidos;
-- `logo_url`: opcional; URL `http(s)` absoluto ou caminho local começado por `/` (ex.: `/api/storage/branding/logo.png`); `null` ou texto vazio limpa o valor; máximo 2048 caracteres; são rejeitados `javascript:`, `data:`, `ftp:`, URLs protocol-relative (`//host`) e espaços/carateres de controlo.
+- `logo_url` (hardening v10.12): opcional; **apenas** URL `https://` absoluto com hostname público ou caminho local seguro começado por `/` (ex.: `/api/storage/branding/logo.png`, `/ledger-logo.svg`; caminhos `/api/...` só são aceites sob `/api/storage/`). `null` ou texto vazio limpa o valor; máximo 2048 caracteres. São rejeitados `http://`, `javascript:`, `data:`, `ftp:`, URLs protocol-relative (`//host`), `/\host`/barras invertidas, credenciais no URL (`user:pass@`), IPs literais, `localhost` e domínios locais/privados (`.local`, `.internal`, `.lan`, `.home`, `.arpa`), hosts sem domínio público e caminhos com `..`/espaços/carateres de controlo. Alinhado com o `next/image` (o `remotePatterns` só permite `https://`).
 
 O nome é **único sem distinguir maiúsculas/minúsculas e ignorando espaços nas pontas**. Um nome já existente devolve `409 CONFLICT` com a indicação do nome em conflito. A verificação é feita no backend dentro de uma transação com lock por nome; não é criado índice único na base de dados nesta fase (ver limitações no README).
 
@@ -573,7 +712,7 @@ Content-Type: application/json
 Campos aceites (pelo menos um, senão `400`):
 
 - `name`: não vazio, máximo 200; tem de continuar único (excluindo o próprio cliente) -> `409 CONFLICT`;
-- `logo_url`: mesmas regras da criação; `null` ou `""` limpa.
+- `logo_url`: mesmas regras da criação (hardening v10.12); `null` ou `""` limpa.
 
 Campos desconhecidos são ignorados. Resposta `200` com `{ "ok": true, "cliente": { ... } }` (mesma forma da lista, com `projects_count` e datas). Auditoria: `client.update` com `before`/`after` (`name`, `logo_url`).
 
@@ -834,6 +973,16 @@ curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
 # Emitir/reenviar link de verificacao de email (devolve url de fallback)
 curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
   http://localhost:3000/api/v1/trabalhadores/UUID/verify-email
+
+# Importar trabalhadores (CSV): pre-visualizar (dry_run por omissao) e confirmar
+curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"csv":"full_name,email,external_ref,projects\nJoão Silva,joao@example.com,EQX-0001,Obra A"}' \
+  http://localhost:3000/api/v1/import/trabalhadores
+curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"csv":"full_name,email,external_ref,projects\nJoão Silva,joao@example.com,EQX-0001,Obra A","dry_run":false}' \
+  http://localhost:3000/api/v1/import/trabalhadores
 ```
 
 Em producao, substitua `http://localhost:3000` pelo valor de `APP_URL`. Os links em `invite.url`/`url` usam sempre `APP_URL`.
@@ -850,6 +999,7 @@ Este endpoint não faz parte da API pública `/api/v1`; é chamado pelo sidecar 
   - Fora da agenda, já executado no minuto ou com `enabled=false`: `200` com `{ "skipped": true, "reason": "...", "mode": "scheduled", ... }` e sem envio.
   - Com `EMAIL_TRANSPORT=none` (ou transporte não configurado): não envia; regista `last_run_status=skipped` e responde `{ "skipped": true, "reason": "transporte de email não configurado", "ran": true, ... }`.
   - Em erro: regista `last_run_status=error` (ou `partial`, se houve falhas parciais de envio) e o minuto seguinte do cron tenta de novo. O endpoint responde com o erro HTTP correspondente.
+  - **Alerta de falha persistente (v10.12)**: cada execução agendada com falha (`error`/`partial`) regista `cron.run.scheduled` em `audit_log` (sem segredos). Após **3 execuções agendadas consecutivas** com falha, regista `cron.run.alert` (`consecutive_failures`, `last_status`, `email_sent`, `email_error` sanitizado) e tenta enviar **um único** email `cron_alert` ao `ADMIN_EMAIL` (`email_log`), apenas quando o transporte está configurado. O alerta não é repetido enquanto a sequência não for interrompida por uma execução bem-sucedida (que regista `cron.run.scheduled` com `status=success` e `recovered_from`); com o SMTP em baixo não há repetição de envios. Não requer migração de schema.
   - `?force=1` (ou `?manual=1`): execução manual, mesmo fora da agenda. Se `enabled=false`, executa na mesma e devolve `warning`; não altera `enabled`, a agenda nem o dedupe do minuto agendado. `last_run_mode` fica `manual`.
   - Cada execução manual fica registada em `audit_log` (`cron.run.manual`, com o ator admin/RH quando aplicável e o resumo sem segredos).
   - `POST` com `ADMIN_DIGEST=1` mantém o comportamento legado de não enviar (o resumo é enviado pelo `GET` agendado).
@@ -879,7 +1029,27 @@ curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
 
 Limitações: a agenda é avaliada ao minuto; o fuso é o `TZ` da instalação (não configurável por utilizador); `json` não envia emails reais; alterações a `CRON_SCHEDULE` no ambiente só se aplicam enquanto não existir linha na BD (depois, a agenda vem do admin); o sidecar não precisa de restart quando a agenda muda.
 
-Todos os envios (convites, resets, verificação, notificações, digest, lembretes, resumos e emails personalizados) ficam registados em `email_log` (`type`, `recipient`, `subject`, `status` `sent`/`failed`/`skipped`, `error` sanitizado, `provider`, `message_id`, ator/contexto, `created_at`). O registo é consultável em `/hr/emails/log` (admin/RH). `EMAIL_REPLY_TO` é aplicado por omissão a todos os emails.
+Todos os envios (convites, resets, verificação, notificações, digest, lembretes, resumos, alertas de cron e emails personalizados) ficam registados em `email_log` (`type`, `recipient`, `subject`, `status` `sent`/`failed`/`skipped`, `error` sanitizado, `provider`, `message_id`, ator/contexto, `created_at`). O registo é consultável em `/hr/emails/log` (admin/RH). `EMAIL_REPLY_TO` é aplicado por omissão a todos os emails.
+
+### Monitorização e health (v10.12)
+
+- **Página admin `/hr/monitorizacao`** (admin/RH, leitura apenas): estado do transporte (`smtp`/`gmail`/`json`/`none`, configurado, `ADMIN_EMAIL` para alertas, reply-to), última execução do cron (estado, agenda, próxima execução, detalhe, falhas consecutivas, alerta registado, aviso de execuções em falta), envios falhados mais recentes (`email_log`, com erro sanitizado), contagens das últimas 24 horas e alertas `cron.run.alert` recentes. Não expõe credenciais nem detalhes SMTP.
+- **`GET /api/health`** (sem autenticação): mantém os campos anteriores (`status`, `backend`, `db`, `email`, `emailTransport`, `timestamp`) e, no modo local, acrescenta:
+  - `checks`: `{ "db": "ok", "email": "configured"|"disabled", "cron": <estado> }`;
+  - `cron`: `{ "enabled", "last_run_at", "last_run_status", "last_run_mode", "consecutive_failures", "stale", "state" }`.
+  - `state` do cron: `ok`, `degraded` (parcial), `error`, `skipped`, `disabled`, `running`, `stale` (sem execuções recentes) ou `unknown` (sem execuções registadas). Uma falha do cron **não** devolve `503` nem torna o contentor unhealthy; `503` continua reservado a falha de configuração/BD. Nunca expõe detalhes de erro, destinatários, credenciais ou segredos. O modo cloud mantém a resposta anterior.
+
+---
+
+## Hardening de segurança (v10.12)
+
+Correções aplicadas na revisão de segurança, sem alterar os contratos existentes (apenas restrições adicionais e mensagens mais consistentes). Detalhe operacional em `docs/LOCAL.md` (secção 17) e `docs/MCP.md`.
+
+- **A1 - IP do cliente atrás do proxy**: `X-Real-IP` (definido pelo NPM) tem prioridade; sem ele usa-se o **último** salto válido de `X-Forwarded-For`, nunca o primeiro (controlado pelo cliente). Aplica-se ao rate limit (API v1, MCP, login, check-invite, reset/set-password, create-user) e à auditoria (`audit_log.ip`). Valores inválidos são ignorados; sem IP válido fica `unknown`. A app deve continuar atrás do reverse proxy (não expor a porta diretamente).
+- **M1 - último admin/RH ativo**: a guarda conta apenas `profiles.role IN ('admin','hr')` com `users.disabled=false`, excluindo o alvo. Desativar, despromover ou eliminar o último admin/RH **ativo** devolve `409 CONFLICT`; um admin/RH desativado não conta como salvaguarda. A verificação e a escrita (role/disabled/delete) correm na mesma transação com `pg_advisory_xact_lock`, pelo que dois pedidos concorrentes não conseguem remover os dois últimos admins/RH ativos (um tem sucesso, o outro recebe `409`).
+- **M4 - horários/entradas**: `createWorkSheet`, `saveWorkSheetWithEntries` e `upsertWorkEntries` validam as entradas no servidor: `start_time < end_time`, horas em falta ou em formato inválido são rejeitadas, `(day, shift)` não pode estar duplicado e os turnos manhã/tarde do mesmo dia não podem sobrepor-se (`fim da manhã <= início da tarde`). Em erro devolve `400 VALIDATION` e a transação é revertida (não ficam folhas/entradas parciais). A regra é partilhada com a UI (`validateSheet`) e `calcMinutes` ignora entradas inválidas/invertidas (nunca negativo), pelo que `hours` na API (`calcHours`) e os totais da UI são consistentes.
+- **M6 - `logo_url`**: ver a regra restritiva na secção de clientes (apenas `https://` público ou caminho local seguro; sem `http://`, `/\host`, IPs/domínios locais, credenciais ou `..`), alinhada com o `next/image`.
+- **M8 - MCP**: `apagar_trabalhador` e `apagar_trabalhadores_em_massa` exigem a mesma `ADMIN_DELETE_PASSWORD` do REST (comparação em tempo constante) e o lote devolve `resultados` por item com `success`/`error`; `criar_obra`/`criar_obras_em_massa` exigem `cliente_id` de um cliente existente e `editar_obra` não permite remover o cliente, tal como o REST. Ver `docs/MCP.md`.
 
 ---
 
@@ -889,11 +1059,11 @@ Todos os envios (convites, resets, verificação, notificações, digest, lembre
 - Permissões por role (`read` vs `admin`): o role é verificado antes de cada operação; endpoints administrativos exigem `admin`.
 - Tokens de convite e reset são opacos, guardados apenas em hash SHA-256, com expiração e uso único. O token em claro só aparece em `invite.url`/`url` (resposta admin com `no-store`) e no email; nunca em listagens, objetos `trabalhador` ou logs.
 - Emails de convite/reset nunca perdem a conta: em caso de falha ou transporte desativado, a resposta devolve `sent:false` e o `url` para copiar.
-- Eliminar uma conta com folhas/obras é bloqueado (`409`); use desativar. As contas eliminadas sem histórico ficam auditadas (`user.delete`).
+- Eliminar uma conta com folhas/obras é bloqueado (`409`); use desativar. As contas eliminadas sem histórico ficam auditadas (`user.delete`). A eliminação exige `ADMIN_DELETE_PASSWORD` no REST e no MCP; o último admin/RH **ativo** não pode ser eliminado, desativado nem despromovido (guarda atómica; admins/RH desativados não contam).
 - Clientes com obras (`409`) e obras com folhas de serviço ou atribuições de trabalhadores (`409`) não podem ser eliminados pela API. A API nunca desassocia obras nem remove atribuições ou histórico em silêncio; as eliminações bem-sucedidas ficam auditadas (`client.delete`, `project.delete`).
 - Sessões de login: cada login cria uma linha em `user_sessions`; o JWT guarda o `sid` e é revalidado em cada acesso. Sessões revogadas/expiradas/inexistentes não autenticam. Alterações de password, email, role ou desativação revogam as sessões (e incrementam `token_version`). Sessões antigas (sem `sid`) são aceites e adotadas de forma determinística enquanto o token for válido; `terminar todas as sessões` invalida também esses tokens via `token_version`.
-- Ações administrativas (incluindo as feitas por API key admin) ficam registadas em `audit_log` com ator, entidade e detalhe sanitizado (sem passwords/tokens). O registo é consultável em `/hr/auditoria`.
+- Ações administrativas (incluindo as feitas por API key admin) ficam registadas em `audit_log` com ator, entidade, IP (`X-Real-IP`/último salto XFF) e detalhe sanitizado (sem passwords/tokens). O registo é consultável em `/hr/auditoria`.
 - Password (v10.7): 10 a 128 caracteres e pelo menos 3 de 4 tipos (minúsculas, maiúsculas, números, símbolos); aplica-se em criação, convite/set-password, reset, alteração e `create-admin`. Contas existentes não são invalidadas até alterarem a password.
-- **Rate limiting:** 60 pedidos por minuto por IP; `429` com `Retry-After`.
+- **Rate limiting:** 60 pedidos por minuto por IP (`X-Real-IP` ou último salto XFF; o primeiro XFF é ignorado); `429` com `Retry-After`.
 - No modo local, os dados ficam no PostgreSQL da instalação; no modo cloud, a service role do Supabase fica apenas no servidor (nunca exposta ao cliente). Os endpoints administrativos de colaboradores (`POST`/`PATCH`/`DELETE` de trabalhadores, convites, reset e `PUT` de obras) e de clientes/obras (`POST`/`PATCH`/`DELETE` de clientes e obras) respondem `501` no modo cloud; os `GET /api/v1/clientes` e `GET /api/v1/obras` mantêm o ramo cloud anterior.
 - Nunca coloque API keys em código cliente, repositórios ou logs.
