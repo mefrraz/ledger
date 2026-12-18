@@ -5,6 +5,10 @@ import { actorFromAuthUser, requireAdminPage } from "@/lib/auth/guards";
 import { getBackend } from "@/lib/backend";
 import { NotFoundError } from "@/lib/backend/errors";
 import { createClient } from "@/lib/supabase/server";
+import { getAuthService } from "@/lib/auth/service";
+import type { UserSessionDTO } from "@/lib/backend/types";
+import UserAccountCard from "./UserAccountCard";
+import UserSessionsCard from "./UserSessionsCard";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +18,8 @@ export default async function UserProfilePage({ params }: { params: { id: string
   let allProjects: any[] = [];
   let workerProjects: any[] = [];
   let email = "";
+  let sessions: UserSessionDTO[] = [];
+  let isSelf = false;
 
   if (isLocalMode()) {
     const user = await requireAdminPage();
@@ -26,14 +32,17 @@ export default async function UserProfilePage({ params }: { params: { id: string
       throw error;
     }
     email = profile.email || "";
-    const [sheetsData, projectsData, assignments] = await Promise.all([
+    isSelf = user.id === params.id;
+    const [sheetsData, projectsData, assignments, sessionsData] = await Promise.all([
       backend.listWorkSheets(actor, { worker_id: params.id, include_entries: true, order_by: "week_start", order_dir: "desc", limit: 52 }),
       backend.listProjects(actor, { include_client: true }),
       backend.listWorkerProjects(actor, { worker_id: params.id, include_project: true }),
+      getAuthService().listSessions(actor, params.id),
     ]);
     sheets = sheetsData;
     allProjects = projectsData;
     workerProjects = assignments.map((a) => a.project).filter(Boolean);
+    sessions = sessionsData;
   } else {
     // Modo cloud (legado): Supabase.
     const supabase = await createClient();
@@ -50,14 +59,42 @@ export default async function UserProfilePage({ params }: { params: { id: string
   }
 
   return (
-    <UserProfileClient
-      userId={params.id}
-      profile={profile}
-      sheets={sheets}
-      userEmail={email}
-      allProjects={allProjects}
-      workerProjects={workerProjects}
-      localMode={isLocalMode()}
-    />
+    <div className="space-y-6">
+      <UserProfileClient
+        userId={params.id}
+        profile={profile}
+        sheets={sheets}
+        userEmail={email}
+        allProjects={allProjects}
+        workerProjects={workerProjects}
+        localMode={isLocalMode()}
+      />
+      <UserAccountCard
+        userId={params.id}
+        userName={profile.full_name}
+        email={email}
+        disabled={Boolean(profile.disabled)}
+        emailVerifiedAt={
+          profile.email_verified_at ? new Date(profile.email_verified_at).toISOString() : null
+        }
+        lastLoginAt={profile.last_login_at ? new Date(profile.last_login_at).toISOString() : null}
+        sheetsCount={sheets.length}
+        projectsCount={workerProjects.length}
+        localMode={isLocalMode()}
+      />
+      {isLocalMode() && (
+        <UserSessionsCard
+          userId={params.id}
+          sessions={sessions.map((session) => ({
+            ...session,
+            created_at: new Date(session.created_at).toISOString(),
+            last_seen: new Date(session.last_seen).toISOString(),
+            expires_at: new Date(session.expires_at).toISOString(),
+            revoked_at: session.revoked_at ? new Date(session.revoked_at).toISOString() : null,
+          }))}
+          isSelf={isSelf}
+        />
+      )}
+    </div>
   );
 }

@@ -6,6 +6,7 @@ import type { Actor } from "../authz";
 import { ForbiddenError, NotFoundError, ValidationError } from "../errors";
 import type { ListProjectsFilter, ProjectDTO, ProjectInput, UpdateProjectPatch } from "../types";
 import { optionalString, requireString, requireUuid } from "../validation";
+import { recordAudit } from "@/lib/audit";
 import type { DbExecutor } from "./executor";
 import { toProjectDTO } from "./mappers";
 
@@ -98,6 +99,13 @@ export async function createProject(db: DbExecutor, actor: Actor, input: Project
     .insert(projects)
     .values({ name, number, location, clientId })
     .returning();
+  await recordAudit(db, {
+    actor,
+    action: "project.create",
+    entityType: "project",
+    entityId: row.id,
+    details: { name: row.name, number: row.number, client_id: row.clientId, location: row.location },
+  });
   return toProjectDTO(row, await clientName(db, clientId));
 }
 
@@ -118,22 +126,57 @@ export async function updateProject(
     await assertClientExists(db, clientId);
     updates.clientId = clientId;
   }
+  const beforeRows = await db.select().from(projects).where(eq(projects.id, targetId)).limit(1);
+  if (beforeRows.length === 0) throw new NotFoundError("Obra não encontrada.");
   const rows = Object.keys(updates).length
     ? await db.update(projects).set(updates).where(eq(projects.id, targetId)).returning()
     : await db.select().from(projects).where(eq(projects.id, targetId)).limit(1);
   if (rows.length === 0) throw new NotFoundError("Obra não encontrada.");
+  if (Object.keys(updates).length > 0) {
+    await recordAudit(db, {
+      actor,
+      action: "project.update",
+      entityType: "project",
+      entityId: targetId,
+      details: {
+        before: {
+          name: beforeRows[0].name,
+          number: beforeRows[0].number,
+          client_id: beforeRows[0].clientId,
+          location: beforeRows[0].location,
+        },
+        after: {
+          name: rows[0].name,
+          number: rows[0].number,
+          client_id: rows[0].clientId,
+          location: rows[0].location,
+        },
+      },
+    });
+  }
   return toProjectDTO(rows[0], await clientName(db, rows[0].clientId));
 }
 
 export async function deleteProject(db: Database, actor: Actor, id: string): Promise<void> {
   requireWrite(actor);
   const targetId = requireUuid(id, "id");
-  const rows = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, targetId)).limit(1);
+  const rows = await db
+    .select({ id: projects.id, name: projects.name, number: projects.number })
+    .from(projects)
+    .where(eq(projects.id, targetId))
+    .limit(1);
   if (rows.length === 0) throw new NotFoundError("Obra não encontrada.");
   // Remove atribuições; as folhas mantêm histórico e ficam com project_id NULL (FK SET NULL).
   await db.transaction(async (tx) => {
     await tx.delete(workerProjects).where(eq(workerProjects.projectId, targetId));
     await tx.delete(projects).where(eq(projects.id, targetId));
+  });
+  await recordAudit(db, {
+    actor,
+    action: "project.delete",
+    entityType: "project",
+    entityId: targetId,
+    details: { name: rows[0].name, number: rows[0].number },
   });
 }
 

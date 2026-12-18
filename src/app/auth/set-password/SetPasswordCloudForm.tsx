@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/client";
 import Image from "next/image";
 import toast from "react-hot-toast";
 import { brand } from "@/lib/brand";
+import { MIN_PASSWORD_LENGTH, PASSWORD_POLICY_HINT, passwordPolicyError } from "@/lib/password-policy";
 
 /** Ativação de conta do modo cloud (Supabase Auth). Mantida para compatibilidade. */
 function SetPasswordForm() {
@@ -19,7 +20,8 @@ function SetPasswordForm() {
   const handle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) { toast.error("Token em falta."); return; }
-    if (password.length < 6) { toast.error("Mínimo 6 caracteres."); return; }
+    const policyError = passwordPolicyError(password);
+    if (policyError) { toast.error(policyError); return; }
     if (password !== confirm) { toast.error("Palavras-passe não coincidem."); return; }
     setLoading(true);
 
@@ -55,11 +57,12 @@ function SetPasswordForm() {
       <p className="text-sm text-brand-soft text-center">Defina a sua palavra-passe para aceder à plataforma.</p>
       <div>
         <label htmlFor="password" className="label-field">Palavra-passe</label>
-        <input id="password" type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder="Mínimo 6 caracteres" />
+        <input id="password" type="password" required minLength={MIN_PASSWORD_LENGTH} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder={`Mínimo ${MIN_PASSWORD_LENGTH} caracteres`} />
+        <p className="text-xs text-brand-muted mt-1">{PASSWORD_POLICY_HINT}</p>
       </div>
       <div>
         <label htmlFor="confirm" className="label-field">Confirmar palavra-passe</label>
-        <input id="confirm" type="password" required minLength={6} value={confirm} onChange={(e) => setConfirm(e.target.value)} className="input-field" placeholder="Repita a palavra-passe" />
+        <input id="confirm" type="password" required minLength={MIN_PASSWORD_LENGTH} value={confirm} onChange={(e) => setConfirm(e.target.value)} className="input-field" placeholder="Repita a palavra-passe" />
       </div>
       <button type="submit" disabled={loading} className="btn-primary w-full">
         {loading ? "A definir..." : "Definir palavra-passe"}

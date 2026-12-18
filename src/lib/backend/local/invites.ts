@@ -1,13 +1,21 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { invites, inviteTokens, projects, profiles } from "@/lib/db/schema";
 import { isUniqueViolation } from "@/lib/db/errors";
 import { getConfig, type AppConfig } from "@/lib/config";
 import { generateInviteCode, generateOpaqueToken, hashToken, INVITE_TOKEN_TTL_MS, isExpired, normalizeInviteCode } from "@/lib/auth/tokens";
+import { recordAudit } from "@/lib/audit";
 import { isAdminRole, requireAdmin, requireAdminUser } from "../authz";
 import type { Actor } from "../authz";
 import { ConflictError, ForbiddenError, InviteInvalidError, NotFoundError, ValidationError } from "../errors";
-import type { InviteCheckResult, InviteDTO, InviteInput, InviteTokenDTO } from "../types";
+import type {
+  InviteCheckResult,
+  InviteDTO,
+  InviteInput,
+  InviteStateDTO,
+  InviteTokenDTO,
+} from "../types";
 import { normalizeEmail, optionalTimestamp, requireString, requireUuid } from "../validation";
+import type { InviteStatus } from "@/lib/types";
 import type { DbExecutor } from "./executor";
 import { toInviteDTO, toInviteTokenDTO } from "./mappers";
 
@@ -56,6 +64,13 @@ export async function createInvite(db: DbExecutor, actor: Actor, input: InviteIn
         projectIds,
       })
       .returning();
+    await recordAudit(db, {
+      actor,
+      action: "invite.code.create",
+      entityType: "invite",
+      entityId: row.id,
+      details: { code: row.code, role: row.role, project_ids: row.projectIds, expires_at: row.expiresAt },
+    });
     return toInviteDTO(row);
   } catch (error) {
     if (isUniqueViolation(error, "invites_code_unique")) {
@@ -68,8 +83,70 @@ export async function createInvite(db: DbExecutor, actor: Actor, input: InviteIn
 export async function deleteInvite(db: DbExecutor, actor: Actor, id: string): Promise<void> {
   requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
   const targetId = requireUuid(id, "id");
+  const existing = await db.select().from(invites).where(eq(invites.id, targetId)).limit(1);
   const deleted = await db.delete(invites).where(eq(invites.id, targetId)).returning({ id: invites.id });
   if (deleted.length === 0) throw new NotFoundError("Convite não encontrado.");
+  await recordAudit(db, {
+    actor,
+    action: "invite.code.delete",
+    entityType: "invite",
+    entityId: targetId,
+    details: existing[0]
+      ? { code: existing[0].code, role: existing[0].role, used_at: existing[0].usedAt }
+      : null,
+  });
+}
+
+/**
+ * Estado derivado do último token de convite por email (sem expor hashes).
+ * `ativo` (conta já ativada) é calculado a partir de `profiles.onboarded` na
+ * camada de administração; aqui só se derivam estados de token.
+ */
+export async function listInviteStates(
+  db: DbExecutor,
+  actor: Actor,
+  emails?: string[]
+): Promise<InviteStateDTO[]> {
+  const isAdminUser = actor.kind === "user" && isAdminRole(actor.role);
+  if (!(actor.kind === "apiKey" || actor.kind === "system" || isAdminUser)) {
+    throw new ForbiddenError("Permissão insuficiente.");
+  }
+  const wanted = Array.from(
+    new Set((emails ?? []).map((email) => email.trim().toLowerCase()).filter(Boolean))
+  );
+  const rows =
+    wanted.length > 0
+      ? await db
+          .select()
+          .from(inviteTokens)
+          .where(inArray(sql`lower(${inviteTokens.email})`, wanted))
+          .orderBy(desc(inviteTokens.createdAt), desc(inviteTokens.id))
+      : await db
+          .select()
+          .from(inviteTokens)
+          .orderBy(desc(inviteTokens.createdAt), desc(inviteTokens.id));
+
+  const latestByEmail = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    const key = row.email.trim().toLowerCase();
+    if (!latestByEmail.has(key)) latestByEmail.set(key, row);
+  }
+
+  const now = new Date();
+  const toState = (email: string): InviteStateDTO => {
+    const latest = latestByEmail.get(email);
+    if (!latest) {
+      return { email, last_invite_at: null, status: "sem_convite" };
+    }
+    let status: InviteStatus;
+    if (latest.usedAt) status = "usado";
+    else if (isExpired(latest.expiresAt, now)) status = "expirado";
+    else status = "pendente";
+    return { email, last_invite_at: latest.createdAt ?? null, status };
+  };
+
+  if (wanted.length > 0) return wanted.map(toState);
+  return Array.from(latestByEmail.keys()).map(toState);
 }
 
 /**

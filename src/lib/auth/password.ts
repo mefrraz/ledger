@@ -5,9 +5,23 @@
  */
 import type { Algorithm, Options, Version } from "@node-rs/argon2";
 import { getArgon2 } from "./argon2";
+import {
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
+  PASSWORD_POLICY_HINT,
+  PASSWORD_POLICY_RULES,
+  passwordClassCount,
+  passwordPolicyError,
+} from "@/lib/password-policy";
 
-export const MIN_PASSWORD_LENGTH = 8;
-export const MAX_PASSWORD_LENGTH = 128;
+export {
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
+  PASSWORD_POLICY_HINT,
+  PASSWORD_POLICY_RULES,
+  passwordClassCount,
+  passwordPolicyError,
+};
 
 // O pacote expõe os enums como `const enum` (sem objeto em runtime) e o
 // tsconfig usa isolatedModules: usamos os valores numéricos documentados:
@@ -33,15 +47,8 @@ export class PasswordPolicyError extends Error {
 
 /** Valida a política mínima de password. Lança PasswordPolicyError. */
 export function validatePasswordPolicy(password: unknown): asserts password is string {
-  if (typeof password !== "string" || password.length === 0) {
-    throw new PasswordPolicyError("A password é obrigatória.");
-  }
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    throw new PasswordPolicyError(`A password deve ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`);
-  }
-  if (password.length > MAX_PASSWORD_LENGTH) {
-    throw new PasswordPolicyError(`A password não pode exceder ${MAX_PASSWORD_LENGTH} caracteres.`);
-  }
+  const error = passwordPolicyError(password);
+  if (error) throw new PasswordPolicyError(error);
 }
 
 /** Gera um hash Argon2id (PHC string) para guardar em `users.password_hash`. */

@@ -105,7 +105,8 @@ async function main() {
   const readKey = generateKey();
   try {
     await pool.query(
-      `TRUNCATE TABLE work_entries, work_sheets, worker_projects, notifications, invites,
+      `TRUNCATE TABLE audit_log, email_log, user_sessions, email_verification_tokens,
+        work_entries, work_sheets, worker_projects, notifications, invites,
         invite_tokens, password_reset_tokens, api_keys, weekly_email_log, rubricas,
         projects, clients, profiles, users RESTART IDENTITY CASCADE`
     );

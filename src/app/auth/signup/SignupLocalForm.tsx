@@ -6,8 +6,11 @@ import Image from "next/image";
 import toast from "react-hot-toast";
 import { formatName } from "@/lib/utils";
 import { brand } from "@/lib/brand";
-
-const MIN_PASSWORD = 8;
+import {
+  MIN_PASSWORD_LENGTH,
+  PASSWORD_POLICY_HINT,
+  passwordPolicyError,
+} from "@/lib/password-policy";
 
 function errorMessage(code: string | undefined, fallback: string | undefined): string {
   switch (code) {
@@ -41,10 +44,8 @@ export default function SignupLocalForm() {
   const handle = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    if (password.length < MIN_PASSWORD) {
-      setError(`A password deve ter pelo menos ${MIN_PASSWORD} caracteres.`);
-      return;
-    }
+    const policyError = passwordPolicyError(password);
+    if (policyError) { setError(policyError); return; }
     setLoading(true);
     try {
       const checkRes = await fetch("/api/auth/check-invite", {
@@ -127,7 +128,8 @@ export default function SignupLocalForm() {
           </div>
           <div>
             <label htmlFor="password" className="label-field">Password</label>
-            <input id="password" type="password" required autoComplete="new-password" minLength={MIN_PASSWORD} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder={`Mínimo ${MIN_PASSWORD} caracteres`} />
+            <input id="password" type="password" required autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder={`Mínimo ${MIN_PASSWORD_LENGTH} caracteres`} />
+            <p className="text-xs text-brand-muted mt-1">{PASSWORD_POLICY_HINT}</p>
           </div>
           {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
           <button type="submit" disabled={loading} className="btn-primary w-full">{loading ? "A criar conta…" : "Criar conta"}</button>

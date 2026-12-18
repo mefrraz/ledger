@@ -73,6 +73,22 @@ export type SheetStatus = "draft" | "submitted" | "reviewed";
 export type AssignmentStatus = "pending" | "approved";
 export type ApiKeyRole = "read" | "admin";
 export type EmailLogType = "reminder" | "stats" | "reminder_friday";
+/** Tipo de email registado em `email_log`. */
+export type EmailDeliveryType =
+  | "invite"
+  | "resend_invite"
+  | "password_reset"
+  | "email_verification"
+  | "notification"
+  | "notification_digest"
+  | "weekly_reminder"
+  | "weekly_stats"
+  | "friday_reminder"
+  | "custom"
+  | "generic";
+export type EmailDeliveryStatus = "sent" | "failed" | "skipped";
+/** Estado derivado do convite de uma conta (API admin / UI). */
+export type InviteStatus = "ativo" | "pendente" | "expirado" | "usado" | "sem_convite";
 export type EmailAutomationRunStatus = "running" | "success" | "partial" | "error" | "skipped";
 export type EmailAutomationRunMode = "scheduled" | "manual";
 export type EmailAutomationScheduleSource = "db" | "env" | "default";

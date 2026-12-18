@@ -14,6 +14,15 @@ export function generateOpaqueToken(bytes = 32): string {
   return crypto.randomBytes(bytes).toString("base64url");
 }
 
+/**
+ * Password temporária interna (não entregue ao utilizador): inclui sempre
+ * minúsculas, maiúsculas, número e símbolo para cumprir a política mesmo que
+ * o token aleatório não tenha todas as classes.
+ */
+export function generateTemporaryPassword(): string {
+  return `Tmp-${generateOpaqueToken(24)}-9aA!`;
+}
+
 /** SHA-256 hex de um token (lookup em `invite_tokens.token` / `password_reset_tokens.token_hash`). */
 export function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token, "utf8").digest("hex");

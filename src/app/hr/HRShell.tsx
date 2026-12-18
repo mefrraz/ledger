@@ -16,6 +16,8 @@ const NAV = [
   { href: "/hr/clients", label: "Clientes" },
   { href: "/hr/reports", label: "Relatórios" },
   { href: "/hr/emails", label: "Emails" },
+  { href: "/hr/emails/log", label: "Registo de emails" },
+  { href: "/hr/auditoria", label: "Auditoria" },
   { href: "/hr/notifications", label: "Notificações", badge: true },
   { href: "/hr/api-keys", label: "API Keys" },
   { href: "/hr/mcp", label: "MCP" },

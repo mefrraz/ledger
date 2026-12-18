@@ -17,16 +17,36 @@ import {
   passwordResetTokens,
   profiles,
   projects,
+  userSessions,
   users,
   type ProfileRow,
   type UserRow,
 } from "@/lib/db/schema";
 import { getPgErrorCode } from "@/lib/db/errors";
+import { recordAudit } from "@/lib/audit";
+import {
+  createEmailVerificationToken,
+  consumeEmailVerificationToken,
+  invalidateEmailVerificationTokens,
+  markEmailVerified,
+} from "@/lib/email-verification";
+import {
+  adoptLegacyUserSession,
+  createUserSession,
+  deriveLegacySessionId,
+  listUserSessions,
+  revokeAllUserSessionRows,
+  revokeUserSessionRow,
+  toUserSessionDTO,
+  validateUserSessionRow,
+  SESSION_TTL_MS,
+} from "./sessions";
 import { getDummyPasswordHash, hashPassword, validatePasswordPolicy, verifyPassword } from "./password";
 import {
   hashToken,
   INVITE_TOKEN_TTL_MS,
   PASSWORD_RESET_TTL_MS,
+  generateTemporaryPassword,
   isExpired,
   generateOpaqueToken,
 } from "./tokens";
@@ -59,6 +79,7 @@ import { toProfileDTO, toUserDTO } from "@/lib/backend/local/mappers";
 import type { ProfileDTO, UserDTO } from "@/lib/backend/types";
 import { enforceAuthRateLimit } from "./rate-limit";
 import type { UserRole } from "@/lib/types";
+import type { UserSessionDTO } from "@/lib/backend/types";
 
 export interface AuthUser {
   id: string;
@@ -70,6 +91,9 @@ export interface AuthUser {
   onboarded: boolean | null;
   requiresApproval: boolean;
   externalRef: string | null;
+  emailVerifiedAt: Date | null;
+  /** Sessão atual (`user_sessions.id`), quando conhecida. */
+  sessionId?: string | null;
 }
 
 export interface AuthServiceOptions {
@@ -117,9 +141,39 @@ export interface PasswordResetRequestResult {
 }
 
 export interface AuthService {
-  verifyCredentials(input: { email: string; password: string; ip?: string }): Promise<AuthUser | null>;
-  validateSession(input: { userId: string; tokenVersion: number }): Promise<AuthUser | null>;
+  verifyCredentials(input: {
+    email: string;
+    password: string;
+    ip?: string;
+    userAgent?: string;
+  }): Promise<AuthUser | null>;
+  validateSession(input: {
+    userId: string;
+    tokenVersion: number;
+    /** `user_sessions.id` (JWT `sid`); ausente em JWTs legados (são adotados). */
+    sessionId?: string | null;
+    /** Expiração do JWT (para adoção de sessões legadas). */
+    tokenExpiresAt?: Date;
+    /** `jti` do JWT (adoção determinística de sessões legadas). */
+    tokenJti?: string | null;
+    tokenIssuedAt?: Date;
+    ip?: string;
+    userAgent?: string;
+  }): Promise<AuthUser | null>;
   getAuthUserById(userId: string): Promise<AuthUser | null>;
+  listSessions(actor: Actor, userId: string): Promise<UserSessionDTO[]>;
+  revokeSession(actor: Actor, userId: string, sessionId: string): Promise<UserSessionDTO>;
+  revokeAllUserSessions(actor: Actor, userId: string): Promise<{ revoked: number }>;
+  /** Logout: revoga a sessão atual (se conhecida) e audita. */
+  endSession(input: {
+    userId: string;
+    sessionId?: string | null;
+    tokenJti?: string | null;
+    tokenIssuedAt?: Date;
+    tokenExpiresAt?: Date;
+    ip?: string;
+    userAgent?: string;
+  }): Promise<void>;
   provisionInvite(actor: Actor, input: ProvisionInviteInput): Promise<ProvisionInviteResult>;
   resendInvite(
     actor: Actor,
@@ -145,6 +199,18 @@ export interface AuthService {
     currentPassword: string;
     newPassword: string;
   }): Promise<void>;
+  /**
+   * Emite um token de verificação de email. Admin/RH pode emitir para
+   * qualquer conta; o próprio utilizador pode emitir para a sua conta.
+   */
+  issueEmailVerification(
+    actor: Actor,
+    userId: string
+  ): Promise<{ token: string; expires_at: Date; user: UserDTO; profile: ProfileDTO }>;
+  verifyEmailWithToken(input: {
+    token: string;
+    ip?: string;
+  }): Promise<{ userId: string; email: string; verifiedAt: Date }>;
   revokeAllSessions(userId: string): Promise<void>;
 }
 
@@ -159,6 +225,7 @@ function toAuthUser(user: UserRow, profile: ProfileRow): AuthUser {
     onboarded: profile.onboarded,
     requiresApproval: profile.requiresApproval,
     externalRef: profile.externalRef,
+    emailVerifiedAt: user.emailVerifiedAt,
   };
 }
 
@@ -182,44 +249,242 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
   }
 
   return {
-    async verifyCredentials({ email, password, ip }) {
+    async verifyCredentials({ email, password, ip, userAgent }) {
       const normalizedRaw = typeof email === "string" ? email.trim().toLowerCase() : "";
       const ipValue = ipKey(ip);
       // Limites: conta (IP+email) e IP global.
       rateLimit("loginAccount", `${ipValue}:${normalizedRaw || "(empty)"}`);
       rateLimit("loginIp", ipValue);
 
-      if (!normalizedRaw || typeof password !== "string" || password.length === 0) return null;
+      if (!normalizedRaw || typeof password !== "string" || password.length === 0) {
+        await recordAudit(db, {
+          actor: null,
+          anonymousEmail: normalizedRaw || null,
+          action: "auth.login.failed",
+          entityType: "user",
+          details: { reason: "invalid_credentials" },
+          ip,
+          userAgent,
+        });
+        return null;
+      }
 
       const found = await findUserWithProfileByEmail(db, normalizedRaw);
       if (!found || !found.profile) {
         // Igualar tempo de resposta para emails inexistentes.
         await verifyPassword(await getDummyPasswordHash(), password);
+        await recordAudit(db, {
+          actor: null,
+          anonymousEmail: normalizedRaw,
+          action: "auth.login.failed",
+          entityType: "user",
+          details: { reason: "invalid_credentials" },
+          ip,
+          userAgent,
+        });
         return null;
       }
       if (found.user.disabled) {
         await verifyPassword(found.user.passwordHash, password);
+        await recordAudit(db, {
+          actor: null,
+          anonymousEmail: normalizedRaw,
+          action: "auth.login.failed",
+          entityType: "user",
+          entityId: found.user.id,
+          details: { reason: "account_disabled" },
+          ip,
+          userAgent,
+        });
         return null;
       }
       const ok = await verifyPassword(found.user.passwordHash, password);
-      if (!ok) return null;
-      await touchLastLogin(db, found.user.id);
-      return toAuthUser(found.user, found.profile);
+      if (!ok) {
+        await recordAudit(db, {
+          actor: null,
+          anonymousEmail: normalizedRaw,
+          action: "auth.login.failed",
+          entityType: "user",
+          entityId: found.user.id,
+          details: { reason: "invalid_credentials" },
+          ip,
+          userAgent,
+        });
+        return null;
+      }
+      const loginAt = now();
+      await touchLastLogin(db, found.user.id, loginAt);
+      const session = await createUserSession(db, {
+        userId: found.user.id,
+        ip,
+        userAgent,
+        now: loginAt,
+      });
+      await recordAudit(db, {
+        actor: {
+          kind: "user",
+          userId: found.user.id,
+          role: found.profile.role,
+          email: found.user.email,
+          fullName: found.profile.fullName,
+        },
+        action: "auth.login.success",
+        entityType: "user",
+        entityId: found.user.id,
+        details: { session_id: session.id },
+        ip,
+        userAgent,
+      });
+      return {
+        ...toAuthUser({ ...found.user, lastLoginAt: loginAt }, found.profile),
+        sessionId: session.id,
+      };
     },
 
-    async validateSession({ userId, tokenVersion }) {
+    async validateSession({
+      userId,
+      tokenVersion,
+      sessionId,
+      tokenExpiresAt,
+      tokenJti,
+      tokenIssuedAt,
+      ip,
+      userAgent,
+    }) {
       if (!userId || typeof tokenVersion !== "number") return null;
       const found = await findUserWithProfileById(db, userId);
       if (!found || !found.profile) return null;
       if (found.user.disabled) return null;
       if (found.user.tokenVersion !== tokenVersion) return null;
-      return toAuthUser(found.user, found.profile);
+      const at = now();
+      const currentSessionId = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : null;
+      if (currentSessionId) {
+        const row = await validateUserSessionRow(db, {
+          sessionId: currentSessionId,
+          userId: found.user.id,
+          now: at,
+        });
+        if (!row) return null;
+        return { ...toAuthUser(found.user, found.profile), sessionId: row.id };
+      }
+      // JWT legado sem `sid`: adota-o com ID determinístico (derivado do `jti`),
+      // para que o mesmo cookie reutilize sempre a mesma sessão, apareça na
+      // lista e possa ser revogado sem forçar logout de todos os utilizadores.
+      const expiresAt =
+        tokenExpiresAt && tokenExpiresAt.getTime() > at.getTime()
+          ? tokenExpiresAt
+          : new Date(at.getTime() + SESSION_TTL_MS);
+      const legacyId = deriveLegacySessionId(found.user.id, tokenJti ?? null, tokenIssuedAt ?? null, expiresAt);
+      const adopted = await adoptLegacyUserSession(db, {
+        sessionId: legacyId,
+        userId: found.user.id,
+        ip,
+        userAgent,
+        now: at,
+        expiresAt,
+      });
+      if (!adopted) return null;
+      return { ...toAuthUser(found.user, found.profile), sessionId: adopted.id };
     },
 
     async getAuthUserById(userId) {
       const found = await findUserWithProfileById(db, userId);
       if (!found || !found.profile || found.user.disabled) return null;
       return toAuthUser(found.user, found.profile);
+    },
+
+    async listSessions(actor, userId) {
+      requireAdmin(actor, { allowApiKeyAdmin: false, allowSystem: true });
+      const id = requireUuid(userId, "user_id");
+      const found = await findUserWithProfileById(db, id);
+      if (!found || !found.profile) throw new NotFoundError("Utilizador não encontrado.");
+      return listUserSessions(db, id, now());
+    },
+
+    async revokeSession(actor, userId, sessionId) {
+      requireAdmin(actor, { allowApiKeyAdmin: false, allowSystem: true });
+      const id = requireUuid(userId, "user_id");
+      const sid = requireUuid(sessionId, "session_id");
+      const found = await findUserWithProfileById(db, id);
+      if (!found || !found.profile) throw new NotFoundError("Utilizador não encontrado.");
+      const at = now();
+      const existing = await db
+        .select({ id: userSessions.id, userId: userSessions.userId, revokedAt: userSessions.revokedAt })
+        .from(userSessions)
+        .where(eq(userSessions.id, sid))
+        .limit(1);
+      if (!existing[0] || existing[0].userId !== id) throw new NotFoundError("Sessão não encontrada.");
+      const alreadyRevoked = Boolean(existing[0].revokedAt);
+      const result = await revokeUserSessionRow(db, { sessionId: sid, userId: id, now: at });
+      if (!result || result.userId !== id) throw new NotFoundError("Sessão não encontrada.");
+      await recordAudit(db, {
+        actor,
+        action: "session.revoke",
+        entityType: "user_session",
+        entityId: sid,
+        details: { user_id: id, email: found.user.email, already_revoked: alreadyRevoked },
+      });
+      return toUserSessionDTO(result, at);
+    },
+
+    async revokeAllUserSessions(actor, userId) {
+      requireAdmin(actor, { allowApiKeyAdmin: false, allowSystem: true });
+      const id = requireUuid(userId, "user_id");
+      const found = await findUserWithProfileById(db, id);
+      if (!found || !found.profile) throw new NotFoundError("Utilizador não encontrado.");
+      const at = now();
+      const revoked = await revokeAllUserSessionRows(db, { userId: id, now: at });
+      await db
+        .update(users)
+        .set({ tokenVersion: sql`${users.tokenVersion} + 1`, updatedAt: at })
+        .where(eq(users.id, id));
+      await recordAudit(db, {
+        actor,
+        action: "session.revoke_all",
+        entityType: "user",
+        entityId: id,
+        details: { email: found.user.email, revoked_sessions: revoked, token_version_bumped: true },
+      });
+      return { revoked };
+    },
+
+    async endSession({ userId, sessionId, tokenJti, tokenIssuedAt, tokenExpiresAt, ip, userAgent }) {
+      if (!userId) return;
+      try {
+        const found = await findUserWithProfileById(db, userId);
+        const at = now();
+        let sid = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : null;
+        if (!sid) {
+          // JWT legado: revoga a sessão adotada com o mesmo ID determinístico.
+          const expiresAt =
+            tokenExpiresAt && tokenExpiresAt.getTime() > at.getTime()
+              ? tokenExpiresAt
+              : new Date(at.getTime() + SESSION_TTL_MS);
+          sid = deriveLegacySessionId(userId, tokenJti ?? null, tokenIssuedAt ?? null, expiresAt);
+        }
+        if (sid) {
+          await revokeUserSessionRow(db, { sessionId: sid, userId, now: at });
+        }
+        await recordAudit(db, {
+          actor: found && found.profile
+            ? {
+                kind: "user",
+                userId: found.user.id,
+                role: found.profile.role,
+                email: found.user.email,
+                fullName: found.profile.fullName,
+              }
+            : { kind: "user", userId, role: "worker" },
+          action: "auth.logout",
+          entityType: "user",
+          entityId: userId,
+          details: { session_id: sid, session_revoked: Boolean(sid) },
+          ip,
+          userAgent,
+        });
+      } catch (error) {
+        console.error("[auth] falha ao terminar sessão:", error instanceof Error ? error.message : "erro");
+      }
     },
 
     async provisionInvite(actor, input) {
@@ -240,11 +505,16 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
       }
 
       // Password temporária aleatória: o utilizador define a sua via token.
-      const temporaryPassword = generateOpaqueToken(24);
+      const temporaryPassword = generateTemporaryPassword();
       const passwordHash = await hashPassword(temporaryPassword);
+      let auditInfo: { isNew: boolean; emailChanged: boolean; previousEmail: string | null } = {
+        isNew: false,
+        emailChanged: false,
+        previousEmail: null,
+      };
 
       try {
-        return await db.transaction(async (tx) => {
+        const result = await db.transaction(async (tx) => {
           if (projectIds.length > 0) {
             const foundProjects = await tx
               .select({ id: projects.id })
@@ -271,7 +541,18 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
               throw new ConflictError("Já existe um utilizador com este email.");
             }
             userId = existing.user.id;
+            const previousEmail = existing.user.email;
+            const emailChanged = previousEmail.toLowerCase() !== email;
+            auditInfo = { isNew: false, emailChanged, previousEmail };
             await updateUserPassword(tx, userId, passwordHash, { bumpTokenVersion: true });
+            if (emailChanged) {
+              await tx
+                .update(users)
+                .set({ email, emailVerifiedAt: null, updatedAt: now() })
+                .where(eq(users.id, userId));
+              await invalidateEmailVerificationTokens(tx, userId, now());
+              await revokeActiveInviteTokensForEmail(tx, previousEmail);
+            }
             await tx
               .insert(profiles)
               .values({
@@ -305,8 +586,10 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
               requires_approval: requiresApproval,
               onboarded: false,
               external_ref: externalRef,
+              email_verified_at: null,
             });
             userId = created.user.id;
+            auditInfo = { isNew: true, emailChanged: false, previousEmail: null };
             await revokeActiveInviteTokensForEmail(tx, email);
           }
 
@@ -333,6 +616,44 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
             expires_at: record.expires_at,
           };
         });
+        if (auditInfo.isNew) {
+          await recordAudit(db, {
+            actor,
+            action: "user.create",
+            entityType: "user",
+            entityId: result.user.id,
+            details: {
+              email,
+              full_name: fullName,
+              role,
+              onboarded: false,
+              external_ref: result.profile.external_ref,
+              source: "invite",
+            },
+          });
+        } else if (auditInfo.emailChanged) {
+          await recordAudit(db, {
+            actor,
+            action: "user.email.change",
+            entityType: "user",
+            entityId: result.user.id,
+            details: { before_email: auditInfo.previousEmail, after_email: email, email_verified: false },
+          });
+        }
+        await recordAudit(db, {
+          actor,
+          action: "invite.create",
+          entityType: "user",
+          entityId: result.user.id,
+          details: {
+            email,
+            role,
+            project_ids: projectIds,
+            expires_at: result.expires_at,
+            reused_existing: !auditInfo.isNew,
+          },
+        });
+        return result;
       } catch (error) {
         if (getPgErrorCode(error) === "23505") mapUserConflict(error, "create");
         throw error;
@@ -347,7 +668,7 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
       if (found.user.disabled) throw new ConflictError("Conta desativada. Reative o utilizador antes de reenviar.");
       if (found.profile.onboarded) throw new ValidationError("Utilizador já ativou a conta.");
 
-      return db.transaction(async (tx) => {
+      const result = await db.transaction(async (tx) => {
         await revokeActiveInviteTokensForEmail(tx, found.user.email);
         const { token, record } = await createInviteToken(tx, actor, {
           email: found.user.email,
@@ -361,6 +682,14 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
           profile: toProfileDTO(found.profile!, { disabled: found.user.disabled }),
         };
       });
+      await recordAudit(db, {
+        actor,
+        action: "invite.resend",
+        entityType: "user",
+        entityId: found.user.id,
+        details: { email: found.user.email, expires_at: result.expires_at },
+      });
+      return result;
     },
 
     async createPasswordResetForUser(actor, userId) {
@@ -389,6 +718,14 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
           tokenHash,
           expiresAt,
         });
+      });
+
+      await recordAudit(db, {
+        actor,
+        action: "user.password_reset.request",
+        entityType: "user",
+        entityId: id,
+        details: { email: found.user.email, expires_at: expiresAt },
       });
 
       return {
@@ -420,7 +757,7 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
       if (existing) throw new ConflictError("Já existe uma conta com este email.");
 
       try {
-        return await db.transaction(async (tx) => {
+        const result = await db.transaction(async (tx) => {
           const created = await insertUserWithProfile(tx, {
             email: normalizedEmail,
             password_hash: passwordHash,
@@ -428,6 +765,7 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
             role: check.role,
             requires_approval: check.requiresApproval,
             onboarded: true,
+            email_verified_at: null,
           });
 
           if (check.source === "db" && check.inviteId) {
@@ -447,6 +785,35 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
             profile: toProfileDTO(created.profile),
           };
         });
+        await recordAudit(db, {
+          actor: null,
+          anonymousEmail: normalizedEmail,
+          action: "user.create",
+          entityType: "user",
+          entityId: result.user.id,
+          details: {
+            email: normalizedEmail,
+            full_name: fullName,
+            role: check.role,
+            onboarded: true,
+            email_verified: false,
+            source: check.source === "db" ? "invite_code" : "env_invite_code",
+            invite_id: check.source === "db" ? check.inviteId ?? null : null,
+          },
+          ip,
+        });
+        if (check.source === "db" && check.inviteId) {
+          await recordAudit(db, {
+            actor: null,
+            anonymousEmail: normalizedEmail,
+            action: "invite.code.consume",
+            entityType: "invite",
+            entityId: check.inviteId,
+            details: { user_id: result.user.id, email: normalizedEmail },
+            ip,
+          });
+        }
+        return result;
       } catch (error) {
         if (getPgErrorCode(error) === "23505") mapUserConflict(error, "create");
         throw error;
@@ -460,7 +827,8 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
       const tokenHash = hashToken(token.trim());
       const passwordHash = await hashPassword(password);
 
-      return db.transaction(async (tx) => {
+      const result = await db.transaction(async (tx) => {
+        const at = now();
         const rows = await tx
           .select()
           .from(inviteTokens)
@@ -469,7 +837,7 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
         if (rows.length === 0) throw new TokenInvalidError("Token inválido ou já utilizado.", "TOKEN_INVALID");
         const record = rows[0];
         if (record.usedAt) throw new TokenInvalidError("Token já utilizado.", "TOKEN_USED");
-        if (isExpired(record.expiresAt, now())) {
+        if (isExpired(record.expiresAt, at)) {
           throw new TokenInvalidError("Este convite expirou. Contacte o administrador.", "TOKEN_EXPIRED");
         }
         const found = await findUserWithProfileByEmail(tx, record.email);
@@ -482,13 +850,34 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
         });
         await tx
           .update(profiles)
-          .set({ onboarded: true, updatedAt: now() })
+          .set({ onboarded: true, updatedAt: at })
           .where(eq(profiles.id, found.user.id));
-        await tx.update(inviteTokens).set({ usedAt: now() }).where(eq(inviteTokens.id, record.id));
+        await markEmailVerified(tx, found.user.id, at);
+        await tx.update(inviteTokens).set({ usedAt: at }).where(eq(inviteTokens.id, record.id));
         await revokeActiveInviteTokensForEmail(tx, record.email);
 
-        return { userId: found.user.id, email: found.user.email, fullName: found.profile.fullName };
+        return {
+          userId: found.user.id,
+          email: found.user.email,
+          fullName: found.profile.fullName,
+          role: found.profile.role,
+        };
       });
+      await recordAudit(db, {
+        actor: {
+          kind: "user",
+          userId: result.userId,
+          role: result.role,
+          email: result.email,
+          fullName: result.fullName,
+        },
+        action: "user.activate",
+        entityType: "user",
+        entityId: result.userId,
+        details: { email: result.email, email_verified: true, password_set: true },
+        ip,
+      });
+      return { userId: result.userId, email: result.email, fullName: result.fullName };
     },
 
     async requestPasswordReset({ email, ip }) {
@@ -526,6 +915,16 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
         });
       });
 
+      await recordAudit(db, {
+        actor: null,
+        anonymousEmail: normalized,
+        action: "user.password_reset.request",
+        entityType: "user",
+        entityId: found.user.id,
+        details: { user_id: found.user.id, email: normalized },
+        ip,
+      });
+
       return {
         requested: true,
         token: rawToken,
@@ -540,7 +939,8 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
       const tokenHash = hashToken(token.trim());
       const passwordHash = await hashPassword(password);
 
-      return db.transaction(async (tx) => {
+      const result = await db.transaction(async (tx) => {
+        const at = now();
         const rows = await tx
           .select()
           .from(passwordResetTokens)
@@ -549,7 +949,7 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
         if (rows.length === 0) throw new TokenInvalidError("Token inválido ou já utilizado.", "TOKEN_INVALID");
         const record = rows[0];
         if (record.usedAt) throw new TokenInvalidError("Token já utilizado.", "TOKEN_USED");
-        if (isExpired(record.expiresAt, now())) {
+        if (isExpired(record.expiresAt, at)) {
           throw new TokenInvalidError("Este link expirou. Peça um novo pedido de recuperação.", "TOKEN_EXPIRED");
         }
         const found = await findUserWithProfileById(tx, record.userId);
@@ -560,17 +960,38 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
           bumpTokenVersion: true,
           markResetTokensUsed: true,
         });
+        await markEmailVerified(tx, found.user.id, at);
         await tx
           .update(passwordResetTokens)
-          .set({ usedAt: now() })
+          .set({ usedAt: at })
           .where(eq(passwordResetTokens.id, record.id));
         await tx
           .update(inviteTokens)
-          .set({ usedAt: now() })
+          .set({ usedAt: at })
           .where(and(sql`lower(${inviteTokens.email}) = ${found.user.email.toLowerCase()}`, sql`${inviteTokens.usedAt} IS NULL`));
 
-        return { userId: found.user.id, email: found.user.email };
+        return {
+          userId: found.user.id,
+          email: found.user.email,
+          fullName: found.profile.fullName,
+          role: found.profile.role,
+        };
       });
+      await recordAudit(db, {
+        actor: {
+          kind: "user",
+          userId: result.userId,
+          role: result.role,
+          email: result.email,
+          fullName: result.fullName,
+        },
+        action: "user.password.reset",
+        entityType: "user",
+        entityId: result.userId,
+        details: { email: result.email, email_verified: true, sessions_revoked: true },
+        ip,
+      });
+      return { userId: result.userId, email: result.email };
     },
 
     async changeOwnPassword({ userId, currentPassword, newPassword }) {
@@ -588,15 +1009,84 @@ export function createAuthService(db: Database, options: AuthServiceOptions = {}
           markResetTokensUsed: true,
         });
       });
+      await recordAudit(db, {
+        actor: {
+          kind: "user",
+          userId: id,
+          role: found.profile.role,
+          email: found.user.email,
+          fullName: found.profile.fullName,
+        },
+        action: "user.password.change",
+        entityType: "user",
+        entityId: id,
+        details: { email: found.user.email, sessions_revoked: true },
+      });
+    },
+
+    async issueEmailVerification(actor, userId) {
+      const id = requireUuid(userId, "user_id");
+      const isSelf = actor.kind === "user" && actor.userId === id;
+      if (!isSelf) {
+        requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
+      }
+      const found = await findUserWithProfileById(db, id);
+      if (!found || !found.profile) throw new NotFoundError("Utilizador não encontrado.");
+      if (found.user.disabled) {
+        throw new ConflictError("Conta desativada. Reative o utilizador antes de enviar verificação.");
+      }
+      if (found.user.emailVerifiedAt) {
+        throw new ConflictError("O email desta conta já está verificado.");
+      }
+      const created = await createEmailVerificationToken(db, {
+        userId: id,
+        email: found.user.email,
+        now: now(),
+      });
+      await recordAudit(db, {
+        actor,
+        action: "email_verification.request",
+        entityType: "user",
+        entityId: id,
+        details: { email: found.user.email, expires_at: created.expiresAt },
+      });
+      return {
+        token: created.token,
+        expires_at: created.expiresAt,
+        user: toUserDTO(found.user),
+        profile: toProfileDTO(found.profile, { disabled: found.user.disabled }),
+      };
+    },
+
+    async verifyEmailWithToken({ token, ip }) {
+      const at = now();
+      const result = await consumeEmailVerificationToken(db, token, at);
+      await recordAudit(db, {
+        actor: {
+          kind: "user",
+          userId: result.userId,
+          role: result.role as UserRole,
+          email: result.email,
+          fullName: result.fullName,
+        },
+        action: "email_verification.confirm",
+        entityType: "user",
+        entityId: result.userId,
+        details: { email: result.email, verified_at: result.verifiedAt },
+        ip,
+      });
+      return { userId: result.userId, email: result.email, verifiedAt: result.verifiedAt };
     },
 
     async revokeAllSessions(userId) {
       const id = requireUuid(userId, "user_id");
       const found = await findUserWithProfileById(db, id);
       if (!found) throw new ValidationError("Utilizador não encontrado.");
+      const at = now();
+      await revokeAllUserSessionRows(db, { userId: id, now: at });
       await db
         .update(users)
-        .set({ tokenVersion: sql`${users.tokenVersion} + 1`, updatedAt: now() })
+        .set({ tokenVersion: sql`${users.tokenVersion} + 1`, updatedAt: at })
         .where(eq(users.id, id));
     },
   };

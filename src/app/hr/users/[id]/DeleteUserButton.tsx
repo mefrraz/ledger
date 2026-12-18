@@ -22,7 +22,17 @@ function setCachedCreds(email: string, password: string) {
   localStorage.setItem(CACHE_KEY, JSON.stringify({ email, password, ts: Date.now() }));
 }
 
-export default function DeleteUserButton({ userId, userName, localMode }: { userId: string; userName: string; localMode: boolean }) {
+export default function DeleteUserButton({
+  userId,
+  userName,
+  localMode,
+  blockedReason = null,
+}: {
+  userId: string;
+  userName: string;
+  localMode: boolean;
+  blockedReason?: string | null;
+}) {
   const [step, setStep] = useState<"hidden" | "warn" | "confirm">("hidden");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -58,10 +68,15 @@ export default function DeleteUserButton({ userId, userName, localMode }: { user
 
   return (
     <div className="mt-4 pt-4 border-t border-brand-light/30">
-      {step === "hidden" && (
+      {blockedReason ? (
+        <p className="text-xs text-brand-soft">
+          <span className="font-semibold text-brand-dark">Eliminação bloqueada.</span> {blockedReason}
+        </p>
+      ) : null}
+      {!blockedReason && step === "hidden" && (
         <button onClick={() => setStep("warn")} className="text-xs text-brand-muted hover:text-red-500 transition-colors">Eliminar utilizador</button>
       )}
-      {step === "warn" && (
+      {!blockedReason && step === "warn" && (
         <div className="space-y-3">
           <p className="text-sm font-semibold text-red-600">⚠️ Ação irreversível</p>
           <p className="text-xs text-brand-soft">Vai eliminar <strong>{userName}</strong> e todas as suas folhas.</p>
@@ -71,7 +86,7 @@ export default function DeleteUserButton({ userId, userName, localMode }: { user
           </div>
         </div>
       )}
-      {step === "confirm" && (
+      {!blockedReason && step === "confirm" && (
         <div className="space-y-3">
           {localMode ? (
             <>

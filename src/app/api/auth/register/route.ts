@@ -7,6 +7,9 @@
 import { NextResponse } from "next/server";
 import { getAuthService } from "@/lib/auth/service";
 import { getClientIp } from "@/lib/auth/config";
+import { getDb } from "@/lib/db";
+import { createEmailVerificationToken } from "@/lib/email-verification";
+import { getEmailService } from "@/lib/email";
 import { toHttpError } from "@/lib/backend/http";
 import { ValidationError } from "@/lib/backend/errors";
 
@@ -28,6 +31,31 @@ export async function POST(request: Request) {
       password: typeof body.password === "string" ? body.password : "",
       ip: getClientIp(request.headers),
     });
+
+    // Conta criada com código de convite: o email ainda não foi confirmado.
+    // Enviamos o link de verificação sem bloquear o registo se o envio falhar.
+    try {
+      const verification = await createEmailVerificationToken(getDb(), {
+        userId: result.user.id,
+        email: result.user.email,
+      });
+      await getEmailService().sendEmailVerification(
+        {
+          to: result.user.email,
+          fullName: result.profile.full_name,
+          token: verification.token,
+        },
+        {
+          actor: null,
+          context: { source: "register", kind: "email_verification", user_id: result.user.id },
+        }
+      );
+    } catch (error) {
+      console.error(
+        "[auth] falha ao enviar verificação de email no registo:",
+        error instanceof Error ? error.message : "erro"
+      );
+    }
 
     return NextResponse.json(result, { status: 201 });
   } catch (error) {

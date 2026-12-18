@@ -82,6 +82,8 @@ export interface AppConfig {
   email: {
     transport: EmailTransportMode;
     from?: string;
+    /** Reply-To aplicado por omissão a todos os emails (EMAIL_REPLY_TO). */
+    replyTo?: string;
     adminEmail?: string;
     smtp: SmtpConfig;
     gmail: { user?: string; pass?: string };
@@ -137,6 +139,7 @@ const envSchema = z.object({
     z.enum(["auto", "smtp", "gmail", "json", "none"]).default("auto")
   ),
   EMAIL_FROM: optionalString,
+  EMAIL_REPLY_TO: optionalString,
   SMTP_HOST: optionalString,
   SMTP_PORT: z.preprocess(
     (v) => (v === undefined || v === "" ? 587 : v),
@@ -187,6 +190,12 @@ function isPostgresUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isValidMailbox(value: string): boolean {
+  const simple = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+  const named = /^[^<>]+<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>$/;
+  return simple.test(value) || named.test(value);
 }
 
 /**
@@ -275,6 +284,13 @@ export function parseConfig(env: RawEnv = process.env as RawEnv): AppConfig {
     }
   }
 
+  if (data.EMAIL_REPLY_TO && !isValidMailbox(data.EMAIL_REPLY_TO)) {
+    issues.push({
+      path: "EMAIL_REPLY_TO",
+      message: "deve ser um email válido (ex.: rh@eqx.pt) ou no formato Nome <email>",
+    });
+  }
+
   if (issues.length > 0) throw new ConfigError(issues);
 
   const appUrl = (data.APP_URL || data.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
@@ -301,6 +317,7 @@ export function parseConfig(env: RawEnv = process.env as RawEnv): AppConfig {
     email: {
       transport: emailTransport,
       from: emailFrom,
+      replyTo: data.EMAIL_REPLY_TO,
       adminEmail: data.ADMIN_EMAIL,
       smtp: {
         host: data.SMTP_HOST,

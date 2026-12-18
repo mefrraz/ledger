@@ -11,14 +11,20 @@
  *   e nunca são registados em logs.
  */
 import { getBackend } from "@/lib/backend";
-import type { Backend, ListProfilesFilter, ProfileDTO, UpdateProfilePatch } from "@/lib/backend/types";
+import type {
+  Backend,
+  InviteStateDTO,
+  ListProfilesFilter,
+  ProfileDTO,
+  UpdateProfilePatch,
+} from "@/lib/backend/types";
 import { requireAdmin, type Actor } from "@/lib/backend/authz";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/backend/errors";
 import { normalizeEmail, requireString, requireUuid } from "@/lib/backend/validation";
 import { getAuthService, type AuthService } from "@/lib/auth/service";
 import { getConfig, type AppConfig } from "@/lib/config";
 import { getEmailService, type EmailService } from "@/lib/email";
-import type { UserRole } from "@/lib/types";
+import type { InviteStatus, UserRole } from "@/lib/types";
 
 export interface EmployeeProject {
   id: string;
@@ -35,6 +41,11 @@ export interface EmployeeView {
   external_ref: string | null;
   company: string | null;
   disabled: boolean;
+  onboarded: boolean | null;
+  last_login_at: Date | null;
+  email_verified_at: Date | null;
+  invite_status: InviteStatus;
+  last_invite_at: Date | null;
   created_at: Date | null;
   projects?: EmployeeProject[];
 }
@@ -80,10 +91,15 @@ export interface EmployeeAdminService {
   ): Promise<EmployeeView | null>;
   getById(actor: Actor, id: string, options?: { includeProjects?: boolean }): Promise<EmployeeView>;
   create(actor: Actor, input: CreateEmployeeInput): Promise<{ employee: EmployeeView; invite: InviteDelivery }>;
-  update(actor: Actor, id: string, input: UpdateEmployeeInput): Promise<{ employee: EmployeeView }>;
+  update(
+    actor: Actor,
+    id: string,
+    input: UpdateEmployeeInput
+  ): Promise<{ employee: EmployeeView; verification?: InviteDelivery }>;
   resendInvite(actor: Actor, id: string): Promise<InviteDelivery>;
   resetPassword(actor: Actor, id: string): Promise<InviteDelivery>;
   inviteLink(actor: Actor, id: string): Promise<{ url: string }>;
+  sendEmailVerification(actor: Actor, id: string): Promise<InviteDelivery>;
   setProjects(actor: Actor, id: string, input: SetProjectsInput): Promise<{ projects: EmployeeProject[] }>;
 }
 
@@ -100,7 +116,16 @@ function sortProjects(projects: EmployeeProject[]): EmployeeProject[] {
   return [...projects].sort((a, b) => a.name.localeCompare(b.name, "pt"));
 }
 
-function toEmployee(profile: ProfileDTO, projects?: EmployeeProject[]): EmployeeView {
+function inviteStatusFor(profile: ProfileDTO, state: InviteStateDTO | undefined): InviteStatus {
+  if (profile.onboarded) return "ativo";
+  return state?.status ?? "sem_convite";
+}
+
+function toEmployee(
+  profile: ProfileDTO,
+  state: InviteStateDTO | undefined,
+  projects?: EmployeeProject[]
+): EmployeeView {
   const view: EmployeeView = {
     id: profile.id,
     full_name: profile.full_name,
@@ -109,6 +134,11 @@ function toEmployee(profile: ProfileDTO, projects?: EmployeeProject[]): Employee
     external_ref: profile.external_ref,
     company: profile.company,
     disabled: profile.disabled ?? false,
+    onboarded: profile.onboarded,
+    last_login_at: profile.last_login_at ?? null,
+    email_verified_at: profile.email_verified_at ?? null,
+    invite_status: inviteStatusFor(profile, state),
+    last_invite_at: state?.last_invite_at ?? null,
     created_at: profile.created_at,
   };
   if (projects !== undefined) view.projects = projects;
@@ -126,20 +156,30 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
     return `${config.appUrl}/auth/reset-password?token=${encodeURIComponent(token)}`;
   }
 
+  function verificationUrl(token: string): string {
+    return `${config.appUrl}/auth/verify-email?token=${encodeURIComponent(token)}`;
+  }
+
   async function deliverInvite(args: {
     kind: InviteKind;
     token: string;
     to: string;
     fullName: string;
+    actor: Actor;
+    userId?: string;
   }): Promise<InviteDelivery> {
     const url = args.kind === "reset" ? resetUrl(args.token) : inviteUrl(args.token);
+    const meta = {
+      actor: args.actor,
+      context: { source: "employees-admin", kind: args.kind, user_id: args.userId ?? null },
+    };
     try {
       const mail =
         args.kind === "reset"
-          ? await email.sendPasswordReset({ to: args.to, fullName: args.fullName, token: args.token })
+          ? await email.sendPasswordReset({ to: args.to, fullName: args.fullName, token: args.token }, meta)
           : args.kind === "resend"
-            ? await email.sendResendInvite({ to: args.to, fullName: args.fullName, token: args.token })
-            : await email.sendInvite({ to: args.to, fullName: args.fullName, token: args.token });
+            ? await email.sendResendInvite({ to: args.to, fullName: args.fullName, token: args.token }, meta)
+            : await email.sendInvite({ to: args.to, fullName: args.fullName, token: args.token }, meta);
       if (mail.sent) return { sent: true, url };
       const reason = mail.reason && mail.reason.trim() ? mail.reason.trim() : "Email não configurado.";
       return { sent: false, url, error: reason };
@@ -147,6 +187,60 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
       // Nunca registar o token nem o URL; apenas a mensagem de erro do envio.
       console.error(
         `[employees-admin] falha ao enviar email (${args.kind}):`,
+        error instanceof Error ? error.message : "erro"
+      );
+      return { sent: false, url, error: "Falha ao enviar email. Use o link para copiar." };
+    }
+  }
+
+  async function loadInviteStates(
+    actor: Actor,
+    profiles: ProfileDTO[]
+  ): Promise<Map<string, InviteStateDTO>> {
+    const emails = profiles
+      .map((profile) => (profile.email ?? "").trim().toLowerCase())
+      .filter(Boolean);
+    if (emails.length === 0) return new Map();
+    const states = await backend.listInviteStates(actor, emails);
+    return new Map(states.map((state) => [state.email.trim().toLowerCase(), state]));
+  }
+
+  function stateFor(profile: ProfileDTO, states: Map<string, InviteStateDTO>): InviteStateDTO | undefined {
+    const email = (profile.email ?? "").trim().toLowerCase();
+    return email ? states.get(email) : undefined;
+  }
+
+  async function buildEmployee(
+    actor: Actor,
+    profile: ProfileDTO,
+    projects?: EmployeeProject[]
+  ): Promise<EmployeeView> {
+    const states = await loadInviteStates(actor, [profile]);
+    return toEmployee(profile, stateFor(profile, states), projects);
+  }
+
+  async function sendVerificationEmail(actor: Actor, id: string): Promise<InviteDelivery> {
+    requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
+    const issued = await auth.issueEmailVerification(actor, id);
+    const url = verificationUrl(issued.token);
+    try {
+      const mail = await email.sendEmailVerification(
+        {
+          to: issued.user.email,
+          fullName: issued.profile.full_name,
+          token: issued.token,
+        },
+        {
+          actor,
+          context: { source: "employees-admin", kind: "email_verification", user_id: id },
+        }
+      );
+      if (mail.sent) return { sent: true, url };
+      const reason = mail.reason && mail.reason.trim() ? mail.reason.trim() : "Email não configurado.";
+      return { sent: false, url, error: reason };
+    } catch (error) {
+      console.error(
+        "[employees-admin] falha ao enviar email de verificação:",
         error instanceof Error ? error.message : "erro"
       );
       return { sent: false, url, error: "Falha ao enviar email. Use o link para copiar." };
@@ -215,8 +309,13 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
             filtered.map((p) => p.id)
           )
         : null;
+      const states = await loadInviteStates(actor, filtered);
       return filtered.map((profile) =>
-        toEmployee(profile, query.includeProjects ? projectsByWorker?.get(profile.id) ?? [] : undefined)
+        toEmployee(
+          profile,
+          stateFor(profile, states),
+          query.includeProjects ? projectsByWorker?.get(profile.id) ?? [] : undefined
+        )
       );
     },
 
@@ -230,9 +329,10 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
 
     async getById(actor, id, options = {}) {
       const profile = await loadProfile(actor, id);
-      if (!options.includeProjects) return toEmployee(profile);
-      const projects = (await loadProjectsForWorkers(actor, [profile.id])).get(profile.id) ?? [];
-      return toEmployee(profile, projects);
+      const projects = options.includeProjects
+        ? (await loadProjectsForWorkers(actor, [profile.id])).get(profile.id) ?? []
+        : undefined;
+      return buildEmployee(actor, profile, projects);
     },
 
     async create(actor, input) {
@@ -269,6 +369,8 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
         token: result.token,
         to: result.user.email,
         fullName: result.profile.full_name,
+        actor,
+        userId: result.user.id,
       });
       const projectsMap = await loadProjectsMap(actor);
       const projects = sortProjects(
@@ -276,8 +378,10 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
           .map((projectId) => projectsMap.get(projectId))
           .filter((project): project is EmployeeProject => Boolean(project))
       );
-      const employee = toEmployee(
-        { ...result.profile, disabled: result.user.disabled },
+      const fresh = await loadProfile(actor, result.user.id);
+      const employee = await buildEmployee(
+        actor,
+        { ...fresh, disabled: result.user.disabled },
         projects
       );
       return { employee, invite: delivery };
@@ -316,11 +420,28 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
 
       const updated = await backend.updateProfile(actor, id, patch);
       const projects = (await loadProjectsForWorkers(actor, [id])).get(id) ?? [];
+      const emailChanged =
+        patch.email !== undefined &&
+        (existing.email ?? "").trim().toLowerCase() !== (updated.email ?? "").trim().toLowerCase();
+      let verification: InviteDelivery | undefined;
+      if (emailChanged) {
+        try {
+          verification = await sendVerificationEmail(actor, id);
+        } catch (error) {
+          console.error(
+            "[employees-admin] falha ao emitir verificação de email:",
+            error instanceof Error ? error.message : "erro"
+          );
+        }
+      }
+      const employee = await buildEmployee(
+        actor,
+        { ...updated, disabled: updated.disabled ?? patch.disabled ?? existing.disabled ?? false },
+        projects
+      );
       return {
-        employee: toEmployee(
-          { ...updated, disabled: updated.disabled ?? patch.disabled ?? existing.disabled ?? false },
-          projects
-        ),
+        employee,
+        ...(verification ? { verification } : {}),
       };
     },
 
@@ -337,6 +458,8 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
           token: reset.token,
           to: reset.user.email,
           fullName: reset.profile.full_name,
+          actor,
+          userId: id,
         });
       }
       const resent = await auth.resendInvite(actor, id);
@@ -345,6 +468,8 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
         token: resent.token,
         to: resent.user.email,
         fullName: resent.profile.full_name,
+        actor,
+        userId: id,
       });
     },
 
@@ -363,6 +488,8 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
         token: reset.token,
         to: reset.user.email,
         fullName: reset.profile.full_name,
+        actor,
+        userId: id,
       });
     },
 
@@ -379,6 +506,8 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
       const resent = await auth.resendInvite(actor, id);
       return { url: inviteUrl(resent.token) };
     },
+
+    sendEmailVerification: sendVerificationEmail,
 
     async setProjects(actor, id, input) {
       requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });

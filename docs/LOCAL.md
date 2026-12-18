@@ -277,6 +277,7 @@ O ficheiro de exemplo é `deploy/local/.env.example` (Compose) e `.env.local.exa
 | `SMTP_USER` | não | nenhum | Utilizador SMTP. |
 | `SMTP_PASS` | não | nenhum | Password ou app password SMTP. |
 | `EMAIL_FROM` | sim com `smtp` (ou `SMTP_USER`) | nenhum | Remetente exibido, por exemplo `"Ledger <no-reply@example.com>"`. |
+| `EMAIL_REPLY_TO` | não | nenhum | Reply-To aplicado por omissão a todos os emails (ex.: `rh@eqx.pt` ou `"EQX RH <rh@eqx.pt>"`). Validado no arranque. |
 | `ADMIN_EMAIL` | recomendada | nenhum | Destinatário das notificações de admin. |
 | `ADMIN_DIGEST` | não | `1` no Compose | `1` agrupa as notificações num único email por execução do cron. |
 | `CRON_SECRET` | sim | nenhum | Segredo do endpoint de cron; o sidecar envia `Authorization: Bearer $CRON_SECRET`. |
@@ -370,6 +371,8 @@ $COMPOSE config > /dev/null
    ```
 
 3. Reveja alterações em `deploy/local/.env.example` e no `docker-compose.yml`; acrescente ao seu `.env` as variáveis novas, se existirem.
+
+   Na v10.7, a variável nova é `EMAIL_REPLY_TO` (opcional; ex.: `rh@eqx.pt`). O `.env` de produção não é alterado automaticamente: acrescente-a quando quiser Reply-To nos emails. Para mostrar `rh@eqx.pt` no `From` é preciso SMTP autenticado de `mail.eqx.pt` (`SMTP_HOST=mail.eqx.pt`, `SMTP_USER`/`SMTP_PASS` da caixa e `EMAIL_FROM` com `rh@eqx.pt`); com Gmail, mantenha o From Gmail e use `EMAIL_REPLY_TO`.
 4. Reconstrua e aplique:
 
    ```bash
@@ -379,6 +382,8 @@ $COMPOSE config > /dev/null
    ```
 
    As migrações (`npm run db:migrate`) são aplicadas automaticamente pelo entrypoint antes de `npm start`.
+
+   A migração `0003_account_security_audit_email.sql` cria `user_sessions`, `email_verification_tokens`, `audit_log`, `email_log` e `users.email_verified_at`, e marca as contas existentes como verificadas (grandfathering). As sessões existentes (JWTs sem `sid`) continuam válidas e são adotadas automaticamente; ver a secção 14.
 
 5. Confirme `/api/health`, o login e um fluxo principal (folha, validação, email).
 6. Se algo falhar, volte ao commit/tag anterior, reconstrua (`$COMPOSE up -d --build`) e, se a base de dados tiver sido migrada de forma incompatível, restaure o backup.
@@ -481,10 +486,19 @@ Alterar a agenda ou ativar/desativar no admin não requer restart nem redeploy. 
 ### SMTP
 
 - Preencha `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` e `EMAIL_FROM`.
+- Defina `EMAIL_REPLY_TO` (por exemplo `rh@eqx.pt`) para que as respostas aos emails sigam para o endereço de RH. O `Reply-To` é aplicado a todos os emails (convites, resets, verificação, notificações, cron e personalizados); um `replyTo` explícito no envio tem prioridade.
+- **Remetente `rh@eqx.pt`**: o `From` vem de `EMAIL_FROM`. Com Gmail, o From tem de ser a conta Gmail (o `eqx.pt` tem DMARC `p=reject`, pelo que `rh@eqx.pt` no From via Gmail é rejeitado); use `EMAIL_REPLY_TO=rh@eqx.pt`. Para `rh@eqx.pt` no From, configure `EMAIL_TRANSPORT=smtp` com as credenciais SMTP autenticadas de `mail.eqx.pt` (`SMTP_HOST=mail.eqx.pt`, `SMTP_USER=rh@eqx.pt`, `SMTP_PASS=...`, `EMAIL_FROM="EQX RH <rh@eqx.pt>"`). O Ledger não inventa nem assume credenciais: sem essas variáveis, mantém o Gmail/Reply-To.
 - Exemplos comuns: porta 587 com `SMTP_SECURE=false` (STARTTLS) ou porta 465 com `SMTP_SECURE=true` (TLS implícito).
 - Muitos fornecedores exigem uma app password em vez da password da conta.
 - Se o envio falhar, consulte `$COMPOSE logs -f app`; o healthcheck indica `email: configured` quando o transporte está configurado.
 - Para desativar emails (por exemplo, durante a instalação), use `EMAIL_TRANSPORT=none` e reinicie a app. Os emails automáticos ficam registados como `skipped` sem enviar; a agenda pode continuar guardada em `/hr/settings`.
+
+### Registo de emails (`/hr/emails/log`)
+
+- Todos os envios feitos pelo serviço de email (convites, reenvios, resets, verificação de email, notificações, digest, lembretes de domingo/sexta, resumos semanais e emails personalizados) ficam registados em `email_log`: tipo, destinatário, assunto, estado (`sent`/`failed`/`skipped`), erro seguro (sanitizado, sem tokens/URLs), provider (`smtp`/`gmail`/`json`/`none`), `message_id`, ator/contexto e data.
+- O registo nunca guarda tokens, links completos nem segredos; o token em claro só existe no email enviado e no URL de fallback devolvido ao admin.
+- Em `/hr/emails` (botão **Registo de emails**) ou diretamente em `/hr/emails/log` (admin/RH) pode filtrar por tipo, estado, destinatário e datas, com paginação; é apenas leitura. O link também está na navegação lateral (**Registo de emails**).
+- `email_log` não é apagado automaticamente; a limpeza é manual e opcional (ver secção 14).
 
 ### Recuperação de password e convites
 
@@ -761,7 +775,67 @@ Altere `APP_PORT` em `deploy/local/.env` (por exemplo `APP_PORT=3001`), atualize
 
 ---
 
-## 14. Notas e limitações atuais
+## 14. Contas, sessões, verificação de email, auditoria e password (v10.7)
+
+Esta secção descreve o comportamento introduzido na v10.7. Nada disto exige 2FA/TOTP/passkeys; SSO fica para fase posterior. Em produção, a migração `0003` só é aplicada no deploy (o root revê e aplica); não foi executada por esta fase.
+
+### Sessões de login
+
+- Tabela `user_sessions`: `id` (UUID; é o `jti` da sessão no JWT), `user_id`, `created_at`, `last_seen`, `expires_at`, `ip`/`user_agent` opcionais e `revoked_at`. Retenção alinhada com o cookie (7 dias).
+- Cada login bem-sucedido cria uma sessão e regista `users.last_login_at`; o JWT inclui `sid` (id da sessão) e o callback `jwt` revalida em cada acesso: utilizador ativo, `token_version` atual, sessão existente, pertencente ao utilizador, não revogada e não expirada. Sessão revogada, inexistente ou expirada não autentica.
+- **Migração sem logout em massa**: JWTs emitidos antes da v10.7 não têm `sid`. Enquanto forem válidos, são aceites e adotados numa linha de `user_sessions` com id determinístico (derivado de `user_id` + `jti` do JWT), pelo que o mesmo cookie reutiliza sempre a mesma sessão, aparece na lista e pode ser revogado. `Terminar todas as sessões` invalida também estes tokens através de `token_version`. Estes JWTs expiram naturalmente no prazo de 7 dias.
+- **Logout**: o evento `signOut` do Auth.js revoga a sessão atual (incluindo sessões legadas adotadas) e regista `auth.logout` na auditoria.
+- **Invalidação**: alterar password (própria, admin ou reset), alterar email, alterar role, desativar a conta e terminar todas as sessões revogam as linhas ativas e incrementam `users.token_version` (como antes). Eliminar a conta remove as sessões por cascata.
+- **Painel**: em `/hr/users/[id]`, o cartão **Sessões** (admin/RH) lista as sessões (criada, último acesso, expira, IP/dispositivo, estado ativa/revogada/expirada) e permite **Revogar** uma sessão ou **Terminar todas as sessões**. `Terminar todas` sobre a própria conta termina também a sessão atual e redireciona para o login. Ações protegidas por sessão admin/RH; chaves API `read` não acedem.
+- Rotas e APIs continuam protegidas: middleware redireciona para `/auth/login` sem JWT; Server Components/Route Handlers revalidam a sessão na BD.
+
+### Verificação de email
+
+- `users.email_verified_at` (nullable). A migração `0003` marca as contas existentes como verificadas (`created_at`), para não tratar toda a base como não verificada; contas novas começam a `null`, exceto `create-admin` (bootstrap) e contas verificadas pelos fluxos abaixo.
+- Ficam verificadas quando: o utilizador define a password pelo link de convite (`/auth/set-password`), conclui um reset de password (`/auth/reset-password`), ou confirma um link de verificação. Contas criadas por registo com código de convite ficam não verificadas e recebem um email de verificação; contas criadas via `createUser` interno/API admin (que usa convite) seguem o fluxo de convite.
+- **Alterar email** (API `PATCH`, painel `/hr/users/[id]`, `/api/update-user` ou definições): marca `email_verified_at=null`, revoga tokens de convite/reset/verificação do email antigo, invalida sessões e emite um link de verificação para o novo email. Se o envio falhar ou o transporte estiver desativo, a resposta/ação devolve `url` de fallback para o admin copiar (visível no cartão **Estado da conta** e no modal de edição).
+- Tokens: opacos (32 bytes), guardados apenas em SHA-256 em `email_verification_tokens`, uso único, validade de 24 horas, ligados ao email para o qual foram emitidos (se o email mudar, o token deixa de valer). Emitir um novo token invalida os anteriores. A página pública `/auth/verify-email?token=...` tem o botão **Confirmar email** (o token só é consumido nesse clique, não no carregamento da página); a rota é `POST /api/auth/verify-email`.
+- **Política de login**: o login não é bloqueado por email não verificado. O estado fica visível no painel (`/hr/users/[id]`) e na área do trabalhador (`/worker/settings`, com aviso e botão para reenviar o email de verificação). Funcionalidades sensíveis podem passar a exigir email verificado numa fase futura; nesta fase não há bloqueio rígido para não deixar contas sem acesso por problemas de email.
+- Fallback admin: botão **Enviar email de verificação** no cartão **Estado da conta** (`/hr/users/[id]`) e endpoint `POST /api/v1/trabalhadores/:id/verify-email`; o próprio trabalhador pode pedir um novo link a partir do aviso em `/worker/settings`. Enviar para conta já verificada devolve `409`.
+
+### Política de password
+
+- Regras (simples, sem 2FA): **10 a 128 caracteres** e pelo menos **3 de 4 tipos** (letras minúsculas, letras maiúsculas, números e símbolos). Mensagens claras e sem revelar a password.
+- Aplicada em: criação de conta (`create-user`/API admin), `set-password` (convite), `reset-password`, alteração da própria password (`/api/auth/change-password`, `/worker/settings`, `/hr/settings`), definição de password por admin (`PATCH`/painel), registo com convite e `scripts/create-admin.mjs` (`--reset-password` incluído). O `scripts/seed.mjs` também valida `SEED_PASSWORD` e gera uma password conforme a política.
+- **Contas existentes não são invalidadas**: o hash Argon2id atual continua válido; a política só é verificada quando a password é criada ou alterada. A mensagem de erro é apresentada no formulário e na API (`400 PASSWORD_POLICY`).
+
+### Auditoria (`/hr/auditoria`)
+
+- Tabela `audit_log`: `actor_type` (`user`, `apiKey`, `system`, `anonymous`), `actor_id`, `actor_email`, `actor_role`, `actor_label`, `action`, `entity_type`, `entity_id`, `details` (JSON limitado e sanitizado), `ip`, `user_agent`, `created_at`. `actor_id` não tem FK para preservar o histórico após eliminação de contas.
+- Helper central `src/lib/audit.ts` (`recordAudit`): nunca lança (falha de auditoria não quebra a operação), redige chaves sensíveis (`password`, `token`, `api_key`, `hash`, etc.), sanitiza tokens em URLs/Bearer e limita strings a 500 caracteres e o JSON a ~6 KB. Nunca guarda passwords nem tokens.
+- Eventos registados: login sucesso/falha (incluindo rate limit e conta desativada, quando possível), logout, revogação de sessão/todas as sessões, criar/alterar/desativar/reativar/eliminar utilizador, alteração de email/role, password (própria, admin, pedido de reset, reset concluído, ativação por convite), pedido/confirmação de verificação de email, convites (criação de código, uso, eliminação, criação/reenvio, pedido de reset/invite-link), clientes e obras (criar/alterar/eliminar e atribuições), definições de emails automáticos, execução manual do cron e operações administrativas feitas por API key admin (ator `apiKey` com id/nome da chave).
+- UI: `/hr/auditoria` (admin/RH, leitura apenas), com filtros por ação, ator (email/nome/id), data inicial/final, paginação (25 por página) e detalhe JSON expansível. Ações de clientes/obras/settings/cron/etc. são filtráveis pelo nome da ação.
+- **Retenção**: recomendada **365 dias**. Nada é apagado automaticamente nesta fase. Limpeza manual (simulação por omissão; só apaga com `--confirm`):
+
+  ```bash
+  # Simular (não apaga)
+  $COMPOSE run --rm app node scripts/prune-audit-log.mjs --days 365
+  # Apagar audit_log com mais de 365 dias (e opcionalmente email_log)
+  $COMPOSE run --rm app node scripts/prune-audit-log.mjs --days 365 --confirm
+  $COMPOSE run --rm app node scripts/prune-audit-log.mjs --days 365 --confirm --include-email-log
+  ```
+
+  Faça backup antes de limpezas; a operação é irreversível.
+
+### Eliminar conta no painel
+
+- Em `/hr/users/[id]`, o cartão **Estado da conta** inclui **Desativar conta** / **Reativar conta** e a eliminação (**Eliminar utilizador**) com confirmação em dois passos e `ADMIN_DELETE_PASSWORD` (o mesmo contrato da API `DELETE /api/users/[id]` e `DELETE /api/v1/trabalhadores/:id`; `503` se não estiver configurada).
+- Guardas: não permite eliminar a própria conta; não permite eliminar o último admin/RH (`409`); **bloqueia** contas com folhas de serviço ou obras atribuídas (`409`, mensagem a indicar **Desativar conta** para preservar o histórico). A UI desativa o botão e explica o motivo; a alternativa de desativação (que invalida sessões) está no mesmo cartão.
+- A API existente mantém-se e passa a devolver `409 CONFLICT` para contas com histórico; a documentação em `docs/API.md` foi atualizada. Eliminações e desativações ficam auditadas (`user.delete`, `user.disable`, `user.enable`).
+
+### Registo de emails e Reply-To
+
+- Tabela `email_log` e página `/hr/emails/log` (admin/RH, leitura apenas, filtros por tipo/estado/destinatário/datas, paginação). O serviço de email grava `sent`/`failed`/`skipped` em todas as tentativas (convites, resets, verificação, notificações, digest, lembretes, resumos e personalizados), com provider, `message_id`, ator/contexto e erro sanitizado. Nunca guarda tokens nem links completos.
+- `EMAIL_REPLY_TO` (env/Compose/`.env.example`) é aplicado a todos os emails; o `.env` de produção não foi alterado por esta fase. Para `rh@eqx.pt` no From, ver a subsecção **SMTP** acima.
+
+---
+
+## 15. Notas e limitações atuais
 
 - **Build:** a imagem usa `next start` (Node 20, `node_modules` de produção, `.next`, `public`, `drizzle/`, `scripts/`). O modo `output: standalone` não está ativado em `next.config.js`; pode ser adotado numa iteração futura para reduzir a imagem. O `next.config.js` não foi alterado por esta entrega.
 - **Scripts:** `db:migrate`, `db:seed` e `create-admin` são scripts `.mjs` puros (Node 20) e requerem apenas dependências de produção. O `db:generate` é de desenvolvimento.
@@ -772,10 +846,11 @@ Altere `APP_PORT` em `deploy/local/.env` (por exemplo `APP_PORT=3001`), atualize
 - **Alta disponibilidade:** instalação de nó único (Postgres local); não há replicação nem failover.
 - **Healthcheck:** depende de `/api/health`; se a rota não existir na versão em uso, o script tenta `/auth/login` e `/`.
 - **Primeiro arranque:** a base de dados é inicializada com a `POSTGRES_PASSWORD` do primeiro arranque; alterações posteriores no `.env` não a alteram sem intervenção na BD.
+- **v10.7 (âmbito e limites):** 2FA/TOTP/passkeys, SSO e o âmbito multi-RH (DSH #7) estão fora desta fase. O email não verificado não bloqueia login nem folhas; é um estado visível. A verificação de email e as sessões só existem no modo local; o modo cloud mantém o comportamento legado para essas áreas. A limpeza de `audit_log`/`email_log` é manual (scripts acima), não automática. A retenção de sessões é de 7 dias e o `last_seen` é atualizado a cada validação bem-sucedida; linhas de `user_sessions` expiradas/revogadas e tokens de verificação usados não são apagados automaticamente (podem ser limpos manualmente com SQL ou com o script de limpeza alargado numa fase futura). O email de verificação é enviado pelo transporte configurado; com `EMAIL_TRANSPORT=none` fica registado como `skipped` e o admin pode usar o link de fallback.
 
 ---
 
-## 15. Checklist pós-instalação
+## 16. Checklist pós-instalação
 
 - [ ] `deploy/local/.env` criado, com `chmod 600`, segredos fortes e `APP_URL` correto.
 - [ ] `deploy/local/data/postgres` e `deploy/local/data/storage` criados; permissões do storage ajustadas (UID 1001).
@@ -788,3 +863,4 @@ Altere `APP_PORT` em `deploy/local/.env` (por exemplo `APP_PORT=3001`), atualize
 - [ ] Backups agendados e cópia off-site configurada.
 - [ ] Firewall/reverse proxy revistos; `DB_PORT` não exposto.
 - [ ] Marca personalizada (se aplicável) e rebuild efetuado.
+- [ ] v10.7: `EMAIL_REPLY_TO` definido (se aplicável), `/hr/emails/log` e `/hr/auditoria` acessíveis, sessões visíveis em `/hr/users/[id]`, `ADMIN_DELETE_PASSWORD` definida e política de password testada (mín. 10, 3 de 4 tipos).

@@ -99,7 +99,18 @@ Parâmetros opcionais (modo local):
 - `role`: `worker` (por omissão), `admin` ou `hr`;
 - `include=projects`: acrescenta `projects` a cada trabalhador.
 
-Sem `include`, a resposta mantém os campos atuais (`id`, `full_name`, `email`, `role`, `external_ref`, `company`, `created_at`) e acrescenta `disabled` (estado da conta).
+Sem `include`, a resposta mantém os campos atuais (`id`, `full_name`, `email`, `role`, `external_ref`, `company`, `created_at`) e acrescenta o estado da conta (v10.7):
+
+| Campo | Descrição |
+|---|---|
+| `disabled` | `true` se a conta estiver desativada. |
+| `onboarded` | `true` depois de a conta ter sido ativada (convite/set-password ou registo). |
+| `last_login_at` | Data/hora do último login bem-sucedido; `null` se nunca iniciou sessão. Atualizado no login. |
+| `email_verified_at` | Data/hora em que o email atual foi confirmado; `null` se não verificado. |
+| `invite_status` | Estado derivado do convite: `ativo` (conta ativada), `pendente` (convite válido por usar), `expirado` (último convite expirou), `usado` (último convite já usado/revogado) ou `sem_convite` (conta não ativada sem token de convite). |
+| `last_invite_at` | Data/hora do último token de convite emitido para o email; `null` se não existir. |
+
+O estado é derivado no modo local a partir de `users`/`profiles`/`invite_tokens` e é consistente entre lista, `?external_ref=` e `/:id`. No modo cloud os campos antigos mantêm-se e os endpoints administrativos continuam a responder `501`.
 
 Com `include=projects`, cada trabalhador inclui:
 
@@ -126,6 +137,11 @@ Resposta:
       "external_ref": "EQX-0001",
       "company": null,
       "disabled": false,
+      "onboarded": true,
+      "last_login_at": "2026-12-18T10:15:00.000Z",
+      "email_verified_at": "2026-12-17T09:00:00.000Z",
+      "invite_status": "ativo",
+      "last_invite_at": "2026-12-17T08:55:00.000Z",
       "created_at": "...",
       "projects": [
         { "id": "uuid-obra", "name": "Obra A", "client_id": "uuid-cliente", "client_name": "Cliente Um" }
@@ -141,7 +157,7 @@ Resposta:
 GET /api/v1/trabalhadores/:external_ref
 ```
 
-Aceita `include=projects` e devolve `{ "trabalhador": { ... } }` ou `404` (`NOT_FOUND`) se não existir. Se o valor não corresponder a nenhum `external_ref` e for um UUID, procura por `id` interno (conveniência). No modo cloud responde `501`.
+Aceita `include=projects` e devolve `{ "trabalhador": { ... } }` (com os mesmos campos de estado da conta da lista, incluindo `onboarded`, `last_login_at`, `email_verified_at`, `invite_status` e `last_invite_at`) ou `404` (`NOT_FOUND`) se não existir. Se o valor não corresponder a nenhum `external_ref` e for um UUID, procura por `id` interno (conveniência). No modo cloud responde `501`.
 
 ### 2. Criar trabalhador (admin)
 
@@ -180,6 +196,11 @@ Resposta `201`:
     "external_ref": "EQX-0001",
     "company": null,
     "disabled": false,
+    "onboarded": false,
+    "last_login_at": null,
+    "email_verified_at": null,
+    "invite_status": "pendente",
+    "last_invite_at": "2026-12-18T11:00:00.000Z",
     "created_at": "...",
     "projects": [
       { "id": "uuid-obra-a", "name": "Obra A", "client_id": "uuid-cliente", "client_name": "Cliente Um" }
@@ -215,7 +236,7 @@ Content-Type: application/json
 
 Campos aceites (todos opcionais, mas é necessário enviar pelo menos um):
 
-- `email`: normalizado e único; atualiza `users.email` e `profiles.email`; **incrementa `token_version` e invalida todas as sessões**;
+- `email`: normalizado e único; atualiza `users.email` e `profiles.email`; **marca o novo email como não verificado** (`email_verified_at=null`), revoga os tokens de reset/convite/verificação emitidos para o email antigo, **incrementa `token_version` e invalida todas as sessões**; emite e tenta enviar um link de verificação para o novo endereço;
 - `disabled`: booleano; `true` desativa (invalida sessões, proíbe desativar a própria conta por sessão e o último perfil admin/RH), `false` reativa;
 - `external_ref`: não vazio e único; `null` limpa a associação (desassocia a conta sem apagar o utilizador, o email ou a password), deixando-a disponível para associar a outro colaborador.
 
@@ -234,11 +255,22 @@ Resposta `200`:
     "external_ref": "EQX-0001",
     "company": null,
     "disabled": false,
+    "onboarded": true,
+    "last_login_at": null,
+    "email_verified_at": null,
+    "invite_status": "ativo",
+    "last_invite_at": "...",
     "created_at": "...",
     "projects": []
+  },
+  "verification": {
+    "sent": true,
+    "url": "http://localhost:3000/auth/verify-email?token=..."
   }
 }
 ```
+
+`verification` só está presente quando o email mudou. Se o envio falhar ou o transporte estiver desativado, `sent` é `false`, `url` contém o link para copiar (válido 24 horas, uso único) e `error` descreve o motivo (sem tokens nem segredos). O token de verificação nunca é guardado em claro nem registado em logs; a BD guarda apenas o SHA-256.
 
 Erros: `400` (UUID/campos inválidos, role), `401`, `403`, `404`, `409` (email/`external_ref` duplicado; último admin/RH).
 
@@ -351,9 +383,32 @@ Regras:
 - exige `ADMIN_DELETE_PASSWORD` configurada no servidor; se não estiver, responde `503` (`CONFIG`);
 - password em falta: `400`; password errada: `403`;
 - não elimina o último perfil admin/RH (`409`); não elimina a própria conta (quando aplicável a sessão de utilizador);
-- eliminação é permanente (cascata em perfil, folhas, entradas, atribuições; `SET NULL` em referências históricas). Prefira `PATCH { "disabled": true }` para suspender acessos mantendo histórico.
+- **contas com histórico estão protegidas** (v10.7): se o utilizador tiver folhas de serviço (`work_sheets`) ou obras atribuídas (`worker_projects`), responde `409` (`CONFLICT`) com uma mensagem que indica desativar a conta em vez de eliminar, preservando o histórico;
+- eliminação de contas sem histórico é permanente (cascata em perfil, sessões, tokens, atribuições; `SET NULL` em referências históricas). Para suspender acessos mantendo histórico, use `PATCH { "disabled": true }` ou o botão **Desativar conta** em `/hr/users/[id]`.
 
 Resposta `200`: `{ "ok": true }`. Erros: `400`, `401`, `403`, `404`, `409`, `503`.
+
+### 9. Verificação de email (admin)
+
+```http
+POST /api/v1/trabalhadores/:id/verify-email
+Authorization: Bearer <CHAVE_ADMIN>
+```
+
+Emite um novo token de verificação (uso único, 24 horas, hash SHA-256 na BD) para o email atual da conta e tenta enviá-lo pelo transporte configurado. Emite um novo link mesmo que exista um pedido anterior (os anteriores são invalidados). Requer que o email ainda não esteja verificado (`409` se já estiver) e que a conta não esteja desativada.
+
+Resposta `200`:
+
+```json
+{
+  "ok": true,
+  "sent": false,
+  "url": "http://localhost:3000/auth/verify-email?token=...",
+  "error": "Transporte de email não configurado (EMAIL_TRANSPORT/GMAIL/SMTP)."
+}
+```
+
+O `url` é sempre devolvido ao chamador admin (fallback para copiar) e o token nunca é registado em logs. A página pública `/auth/verify-email?token=...` confirma o email (botão **Confirmar email**); o token só confirma o email para o qual foi emitido e deixa de valer se o email mudar. Erros: `400` (UUID inválido), `401`, `403`, `404`, `409` (email já verificado ou conta desativada); no modo cloud respondem `501`.
 
 ---
 
@@ -507,6 +562,10 @@ curl -X DELETE -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
 # Validar uma folha
 curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
   http://localhost:3000/api/v1/folhas/UUID/validar
+
+# Emitir/reenviar link de verificacao de email (devolve url de fallback)
+curl -X POST -H "Authorization: Bearer $LEDGER_ADMIN_TOKEN" \
+  http://localhost:3000/api/v1/trabalhadores/UUID/verify-email
 ```
 
 Em producao, substitua `http://localhost:3000` pelo valor de `APP_URL`. Os links em `invite.url`/`url` usam sempre `APP_URL`.
@@ -524,6 +583,7 @@ Este endpoint não faz parte da API pública `/api/v1`; é chamado pelo sidecar 
   - Com `EMAIL_TRANSPORT=none` (ou transporte não configurado): não envia; regista `last_run_status=skipped` e responde `{ "skipped": true, "reason": "transporte de email não configurado", "ran": true, ... }`.
   - Em erro: regista `last_run_status=error` (ou `partial`, se houve falhas parciais de envio) e o minuto seguinte do cron tenta de novo. O endpoint responde com o erro HTTP correspondente.
   - `?force=1` (ou `?manual=1`): execução manual, mesmo fora da agenda. Se `enabled=false`, executa na mesma e devolve `warning`; não altera `enabled`, a agenda nem o dedupe do minuto agendado. `last_run_mode` fica `manual`.
+  - Cada execução manual fica registada em `audit_log` (`cron.run.manual`, com o ator admin/RH quando aplicável e o resumo sem segredos).
   - `POST` com `ADMIN_DIGEST=1` mantém o comportamento legado de não enviar (o resumo é enviado pelo `GET` agendado).
 
 Configuração e estado (admin/RH em `/hr/settings`, cartão **Emails automáticos**):
@@ -551,6 +611,8 @@ curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
 
 Limitações: a agenda é avaliada ao minuto; o fuso é o `TZ` da instalação (não configurável por utilizador); `json` não envia emails reais; alterações a `CRON_SCHEDULE` no ambiente só se aplicam enquanto não existir linha na BD (depois, a agenda vem do admin); o sidecar não precisa de restart quando a agenda muda.
 
+Todos os envios (convites, resets, verificação, notificações, digest, lembretes, resumos e emails personalizados) ficam registados em `email_log` (`type`, `recipient`, `subject`, `status` `sent`/`failed`/`skipped`, `error` sanitizado, `provider`, `message_id`, ator/contexto, `created_at`). O registo é consultável em `/hr/emails/log` (admin/RH). `EMAIL_REPLY_TO` é aplicado por omissão a todos os emails.
+
 ---
 
 ## Segurança
@@ -559,6 +621,10 @@ Limitações: a agenda é avaliada ao minuto; o fuso é o `TZ` da instalação (
 - Permissões por role (`read` vs `admin`): o role é verificado antes de cada operação; endpoints administrativos exigem `admin`.
 - Tokens de convite e reset são opacos, guardados apenas em hash SHA-256, com expiração e uso único. O token em claro só aparece em `invite.url`/`url` (resposta admin com `no-store`) e no email; nunca em listagens, objetos `trabalhador` ou logs.
 - Emails de convite/reset nunca perdem a conta: em caso de falha ou transporte desativado, a resposta devolve `sent:false` e o `url` para copiar.
+- Eliminar uma conta com folhas/obras é bloqueado (`409`); use desativar. As contas eliminadas sem histórico ficam auditadas (`user.delete`).
+- Sessões de login: cada login cria uma linha em `user_sessions`; o JWT guarda o `sid` e é revalidado em cada acesso. Sessões revogadas/expiradas/inexistentes não autenticam. Alterações de password, email, role ou desativação revogam as sessões (e incrementam `token_version`). Sessões antigas (sem `sid`) são aceites e adotadas de forma determinística enquanto o token for válido; `terminar todas as sessões` invalida também esses tokens via `token_version`.
+- Ações administrativas (incluindo as feitas por API key admin) ficam registadas em `audit_log` com ator, entidade e detalhe sanitizado (sem passwords/tokens). O registo é consultável em `/hr/auditoria`.
+- Password (v10.7): 10 a 128 caracteres e pelo menos 3 de 4 tipos (minúsculas, maiúsculas, números, símbolos); aplica-se em criação, convite/set-password, reset, alteração e `create-admin`. Contas existentes não são invalidadas até alterarem a password.
 - **Rate limiting:** 60 pedidos por minuto por IP; `429` com `Retry-After`.
 - No modo local, os dados ficam no PostgreSQL da instalação; no modo cloud, a service role do Supabase fica apenas no servidor (nunca exposta ao cliente). Os endpoints administrativos de colaboradores (`POST`/`PATCH`/`DELETE` de trabalhadores, convites, reset e `PUT` de obras) respondem `501` no modo cloud.
 - Nunca coloque API keys em código cliente, repositórios ou logs.

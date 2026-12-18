@@ -115,7 +115,8 @@ describeDb("integração: emails automáticos (definições, agenda, dedupe, end
 
   beforeEach(async () => {
     await conn.pool.query(
-      `TRUNCATE TABLE email_automation_settings, work_entries, work_sheets, worker_projects,
+      `TRUNCATE TABLE audit_log, email_log, user_sessions, email_verification_tokens,
+        email_automation_settings, work_entries, work_sheets, worker_projects,
         notifications, invites, invite_tokens, password_reset_tokens, api_keys, weekly_email_log,
         rubricas, projects, clients, profiles, users RESTART IDENTITY CASCADE`
     );

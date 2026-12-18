@@ -9,6 +9,7 @@ import type { ApiKeyDTO, ApiKeyInput } from "../types";
 import { requireString, requireUuid } from "../validation";
 import type { DbExecutor } from "./executor";
 import { toApiKeyDTO } from "./mappers";
+import { recordAudit } from "@/lib/audit";
 
 const API_KEY_PREFIX = "ldg_";
 
@@ -46,6 +47,13 @@ export async function createApiKey(
   const key = `${API_KEY_PREFIX}${crypto.randomBytes(24).toString("hex")}`;
   const keyHash = hashApiKey(key);
   const [row] = await db.insert(apiKeys).values({ clientName, keyHash, role }).returning();
+  await recordAudit(db, {
+    actor,
+    action: "api_key.create",
+    entityType: "api_key",
+    entityId: row.id,
+    details: { client_name: row.clientName, role: row.role },
+  });
   return { key, record: toApiKeyDTO(row) };
 }
 
@@ -58,6 +66,13 @@ export async function revokeApiKey(db: DbExecutor, actor: Actor, id: string): Pr
     .where(eq(apiKeys.id, targetId))
     .returning();
   if (!updated) throw new NotFoundError("API key não encontrada.");
+  await recordAudit(db, {
+    actor,
+    action: "api_key.revoke",
+    entityType: "api_key",
+    entityId: targetId,
+    details: { client_name: updated.clientName, role: updated.role },
+  });
   return toApiKeyDTO(updated);
 }
 

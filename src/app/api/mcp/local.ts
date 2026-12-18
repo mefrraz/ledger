@@ -351,7 +351,7 @@ async function dispatch(name: string, args: any, actor: Actor): Promise<string> 
           to: result.user.email,
           fullName: result.profile.full_name,
           token: result.token,
-        });
+        }, { actor, context: { source: "mcp", kind: "invite", user_id: result.user.id } });
         emailSent = mail.sent;
       } catch (error) {
         console.error("[mcp] invite email error:", error instanceof Error ? error.message : error);

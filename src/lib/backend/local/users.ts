@@ -5,11 +5,24 @@
  */
 import { and, asc, count, desc, eq, ilike, ne, sql } from "drizzle-orm";
 import type { UserRole } from "@/lib/types";
-import { passwordResetTokens, profiles, users, type ProfileRow, type UserRow } from "@/lib/db/schema";
+import {
+  inviteTokens,
+  passwordResetTokens,
+  profiles,
+  userSessions,
+  users,
+  workSheets,
+  workerProjects,
+  type ProfileRow,
+  type UserRow,
+} from "@/lib/db/schema";
 import { isUniqueViolation } from "@/lib/db/errors";
 import type { Database } from "@/lib/db";
 import { hashPassword, validatePasswordPolicy } from "@/lib/auth/password";
-import { generateOpaqueToken } from "@/lib/auth/tokens";
+import { generateTemporaryPassword } from "@/lib/auth/tokens";
+import { revokeAllUserSessionRows } from "@/lib/auth/sessions";
+import { invalidateEmailVerificationTokens } from "@/lib/email-verification";
+import { recordAudit } from "@/lib/audit";
 import { isAdminRole, isSystemActor, isUserActor, requireAdmin, requireAdminUser, requireRead } from "../authz";
 import type { Actor } from "../authz";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../errors";
@@ -72,8 +85,12 @@ export async function findUserWithProfileByEmail(
   return { user: rows[0].user, profile: rows[0].profile };
 }
 
-export async function touchLastLogin(db: DbExecutor, userId: string): Promise<void> {
-  await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, userId));
+export async function touchLastLogin(
+  db: DbExecutor,
+  userId: string,
+  now: Date = new Date()
+): Promise<void> {
+  await db.update(users).set({ lastLoginAt: now }).where(eq(users.id, userId));
 }
 
 export async function bumpTokenVersion(db: DbExecutor, userId: string): Promise<number> {
@@ -101,6 +118,9 @@ export async function updateUserPassword(
   }
   const rows = await db.update(users).set(updates).where(eq(users.id, userId)).returning({ id: users.id });
   if (rows.length === 0) throw new NotFoundError("Utilizador não encontrado.");
+  if (options.bumpTokenVersion !== false) {
+    await revokeAllUserSessionRows(db, { userId });
+  }
   if (options.markResetTokensUsed) {
     await db
       .update(passwordResetTokens)
@@ -118,6 +138,7 @@ export interface InsertUserWithProfileInput {
   external_ref?: string | null;
   requires_approval?: boolean;
   onboarded?: boolean;
+  email_verified_at?: Date | null;
 }
 
 /** Insere users + profiles (usar dentro de uma transação quando necessário). */
@@ -131,6 +152,7 @@ export async function insertUserWithProfile(
       .values({
         email: input.email,
         passwordHash: input.password_hash,
+        emailVerifiedAt: input.email_verified_at ?? null,
       })
       .returning();
     const [profile] = await db
@@ -222,13 +244,24 @@ export async function listProfiles(
   const limit = filter.limit ? Math.min(Math.max(1, filter.limit), 1000) : undefined;
 
   const query = db
-    .select({ profile: profiles, disabled: users.disabled })
+    .select({
+      profile: profiles,
+      disabled: users.disabled,
+      emailVerifiedAt: users.emailVerifiedAt,
+      lastLoginAt: users.lastLoginAt,
+    })
     .from(profiles)
     .leftJoin(users, eq(users.id, profiles.id))
     .where(conditions.length ? and(...conditions) : undefined)
     .orderBy(orderDir(orderColumn));
   const rows = limit ? await query.limit(limit) : await query;
-  return rows.map((row) => toProfileDTO(row.profile, { disabled: row.disabled ?? false }));
+  return rows.map((row) =>
+    toProfileDTO(row.profile, {
+      disabled: row.disabled ?? false,
+      emailVerifiedAt: row.emailVerifiedAt ?? null,
+      lastLoginAt: row.lastLoginAt ?? null,
+    })
+  );
 }
 
 export async function getProfile(db: DbExecutor, actor: Actor, id: string): Promise<ProfileDTO> {
@@ -238,13 +271,22 @@ export async function getProfile(db: DbExecutor, actor: Actor, id: string): Prom
     throw new ForbiddenError("Sem acesso a este perfil.");
   }
   const rows = await db
-    .select({ profile: profiles, disabled: users.disabled })
+    .select({
+      profile: profiles,
+      disabled: users.disabled,
+      emailVerifiedAt: users.emailVerifiedAt,
+      lastLoginAt: users.lastLoginAt,
+    })
     .from(profiles)
     .leftJoin(users, eq(users.id, profiles.id))
     .where(eq(profiles.id, targetId))
     .limit(1);
   if (rows.length === 0) throw new NotFoundError("Perfil não encontrado.");
-  return toProfileDTO(rows[0].profile, { disabled: rows[0].disabled ?? false });
+  return toProfileDTO(rows[0].profile, {
+    disabled: rows[0].disabled ?? false,
+    emailVerifiedAt: rows[0].emailVerifiedAt ?? null,
+    lastLoginAt: rows[0].lastLoginAt ?? null,
+  });
 }
 
 export async function getProfileByEmail(
@@ -256,12 +298,23 @@ export async function getProfileByEmail(
   const normalized = email.trim().toLowerCase();
   if (!normalized) return null;
   const rows = await db
-    .select({ profile: profiles, disabled: users.disabled })
+    .select({
+      profile: profiles,
+      disabled: users.disabled,
+      emailVerifiedAt: users.emailVerifiedAt,
+      lastLoginAt: users.lastLoginAt,
+    })
     .from(profiles)
     .leftJoin(users, eq(users.id, profiles.id))
     .where(sql`lower(${profiles.email}) = ${normalized}`)
     .limit(1);
-  return rows.length ? toProfileDTO(rows[0].profile, { disabled: rows[0].disabled ?? false }) : null;
+  return rows.length
+    ? toProfileDTO(rows[0].profile, {
+        disabled: rows[0].disabled ?? false,
+        emailVerifiedAt: rows[0].emailVerifiedAt ?? null,
+        lastLoginAt: rows[0].lastLoginAt ?? null,
+      })
+    : null;
 }
 
 export async function createUser(
@@ -283,7 +336,7 @@ export async function createUser(
   let plainPassword = input.password;
   let temporaryPassword: string | undefined;
   if (!plainPassword) {
-    temporaryPassword = generateOpaqueToken(24);
+    temporaryPassword = generateTemporaryPassword();
     plainPassword = temporaryPassword;
   } else {
     validatePasswordPolicy(plainPassword);
@@ -303,9 +356,27 @@ export async function createUser(
         onboarded,
       });
     });
+    await recordAudit(db, {
+      actor,
+      action: "user.create",
+      entityType: "user",
+      entityId: result.user.id,
+      details: {
+        email: result.user.email,
+        full_name: result.profile.fullName,
+        role: result.profile.role,
+        onboarded: result.profile.onboarded,
+        external_ref: result.profile.externalRef,
+        temporary_password: Boolean(temporaryPassword),
+      },
+    });
     return {
       user: toUserDTO(result.user),
-      profile: toProfileDTO(result.profile, { disabled: result.user.disabled }),
+      profile: toProfileDTO(result.profile, {
+        disabled: result.user.disabled,
+        emailVerifiedAt: result.user.emailVerifiedAt,
+        lastLoginAt: result.user.lastLoginAt,
+      }),
       ...(temporaryPassword ? { temporary_password: temporaryPassword } : {}),
     };
   } catch (error) {
@@ -347,6 +418,19 @@ export async function updateProfile(
   const userUpdates: Partial<typeof users.$inferInsert> = {};
   let bumpTokenVersion = false;
   let nextDisabled = existing.user.disabled;
+  let emailChanged = false;
+  let roleChanged = false;
+  let disabledChanged = false;
+  const before = {
+    full_name: existing.profile?.fullName ?? null,
+    email: existing.user.email,
+    role: existing.profile?.role ?? null,
+    company: existing.profile?.company ?? null,
+    external_ref: existing.profile?.externalRef ?? null,
+    requires_approval: existing.profile?.requiresApproval ?? null,
+    onboarded: existing.profile?.onboarded ?? null,
+    disabled: existing.user.disabled,
+  };
 
   if (patch.full_name !== undefined) {
     profileUpdates.fullName = requireString(patch.full_name, "full_name", { max: 200 });
@@ -360,6 +444,7 @@ export async function updateProfile(
       await assertNotLastAdmin(db, existing.profile?.role ?? "worker", targetId);
       profileUpdates.role = patch.role;
       bumpTokenVersion = true;
+      roleChanged = true;
     }
   }
   if (patch.requires_approval !== undefined) {
@@ -376,7 +461,9 @@ export async function updateProfile(
     if (email !== existing.user.email.toLowerCase() || (existing.profile?.email ?? "").toLowerCase() !== email) {
       userUpdates.email = email;
       profileUpdates.email = email;
+      userUpdates.emailVerifiedAt = null;
       bumpTokenVersion = true;
+      emailChanged = true;
     }
   }
   if (patch.disabled !== undefined) {
@@ -387,21 +474,29 @@ export async function updateProfile(
     if (transition.changed) {
       nextDisabled = patch.disabled;
       userUpdates.disabled = patch.disabled;
+      disabledChanged = true;
     }
     if (transition.bumpTokenVersion) bumpTokenVersion = true;
   }
 
   if (Object.keys(profileUpdates).length === 0 && Object.keys(userUpdates).length === 0) {
-    return toProfileDTO(
-      existing.profile ?? (await db.select().from(profiles).where(eq(profiles.id, targetId)))[0],
-      { disabled: nextDisabled }
-    );
+    return existing.profile
+      ? toProfileDTO(existing.profile, {
+          disabled: nextDisabled,
+          emailVerifiedAt: existing.user.emailVerifiedAt,
+          lastLoginAt: existing.user.lastLoginAt,
+        })
+      : toProfileDTO(
+          (await db.select().from(profiles).where(eq(profiles.id, targetId)))[0],
+          { disabled: nextDisabled }
+        );
   }
 
+  const now = new Date();
   try {
     await db.transaction(async (tx) => {
       if (Object.keys(userUpdates).length > 0) {
-        userUpdates.updatedAt = new Date();
+        userUpdates.updatedAt = now;
         if (bumpTokenVersion) {
           userUpdates.tokenVersion = sql`${users.tokenVersion} + 1` as unknown as number;
         }
@@ -409,11 +504,35 @@ export async function updateProfile(
       } else if (bumpTokenVersion) {
         await tx
           .update(users)
-          .set({ tokenVersion: sql`${users.tokenVersion} + 1` as unknown as number, updatedAt: new Date() })
+          .set({ tokenVersion: sql`${users.tokenVersion} + 1` as unknown as number, updatedAt: now })
           .where(eq(users.id, targetId));
       }
       if (Object.keys(profileUpdates).length > 0) {
         await tx.update(profiles).set(profileUpdates).where(eq(profiles.id, targetId));
+      }
+      if (emailChanged) {
+        const nextEmail = typeof userUpdates.email === "string" ? userUpdates.email : existing.user.email;
+        await invalidateEmailVerificationTokens(tx, targetId, now);
+        // Tokens de reset/convite emitidos para o email antigo deixam de valer.
+        await tx
+          .update(passwordResetTokens)
+          .set({ usedAt: now })
+          .where(and(eq(passwordResetTokens.userId, targetId), sql`${passwordResetTokens.usedAt} IS NULL`));
+        await tx
+          .update(inviteTokens)
+          .set({ usedAt: now })
+          .where(
+            and(
+              sql`lower(${inviteTokens.email}) IN (${sql.join(
+                [sql`${before.email.toLowerCase()}`, sql`${nextEmail.toLowerCase()}`],
+                sql`, `
+              )})`,
+              sql`${inviteTokens.usedAt} IS NULL`
+            )
+          );
+      }
+      if (bumpTokenVersion) {
+        await revokeAllUserSessionRows(tx, { userId: targetId, now });
       }
     });
   } catch (error) {
@@ -421,9 +540,60 @@ export async function updateProfile(
     throw error;
   }
 
-  const updated = await db.select().from(profiles).where(eq(profiles.id, targetId)).limit(1);
-  if (updated.length === 0) throw new NotFoundError("Perfil não encontrado.");
-  return toProfileDTO(updated[0], { disabled: nextDisabled });
+  const updated = await findUserWithProfileById(db, targetId);
+  if (!updated || !updated.profile) throw new NotFoundError("Perfil não encontrado.");
+  const after = {
+    full_name: updated.profile.fullName,
+    email: updated.user.email,
+    role: updated.profile.role,
+    company: updated.profile.company,
+    external_ref: updated.profile.externalRef,
+    requires_approval: updated.profile.requiresApproval,
+    onboarded: updated.profile.onboarded,
+    disabled: updated.user.disabled,
+  };
+  const changed = (Object.keys(after) as (keyof typeof after)[]).filter(
+    (key) => before[key] !== after[key]
+  );
+  await recordAudit(db, {
+    actor,
+    action: "user.update",
+    entityType: "user",
+    entityId: targetId,
+    details: { before, after, changed },
+  });
+  if (emailChanged) {
+    await recordAudit(db, {
+      actor,
+      action: "user.email.change",
+      entityType: "user",
+      entityId: targetId,
+      details: { before_email: before.email, after_email: after.email, email_verified: false },
+    });
+  }
+  if (roleChanged) {
+    await recordAudit(db, {
+      actor,
+      action: "user.role.change",
+      entityType: "user",
+      entityId: targetId,
+      details: { before_role: before.role, after_role: after.role },
+    });
+  }
+  if (disabledChanged) {
+    await recordAudit(db, {
+      actor,
+      action: after.disabled ? "user.disable" : "user.enable",
+      entityType: "user",
+      entityId: targetId,
+      details: { email: after.email, full_name: after.full_name },
+    });
+  }
+  return toProfileDTO(updated.profile, {
+    disabled: updated.user.disabled,
+    emailVerifiedAt: updated.user.emailVerifiedAt,
+    lastLoginAt: updated.user.lastLoginAt,
+  });
 }
 
 export async function deleteUser(db: DbExecutor, actor: Actor, id: string): Promise<void> {
@@ -435,9 +605,31 @@ export async function deleteUser(db: DbExecutor, actor: Actor, id: string): Prom
   const existing = await findUserWithProfileById(db, targetId);
   if (!existing) throw new NotFoundError("Utilizador não encontrado.");
   await assertNotLastAdmin(db, existing.profile?.role ?? "worker", targetId);
+  const [sheetsCount, projectsCount] = await Promise.all([
+    db.select({ n: count() }).from(workSheets).where(eq(workSheets.workerId, targetId)),
+    db.select({ n: count() }).from(workerProjects).where(eq(workerProjects.workerId, targetId)),
+  ]);
+  const sheets = Number(sheetsCount[0]?.n ?? 0);
+  const projects = Number(projectsCount[0]?.n ?? 0);
+  if (sheets > 0 || projects > 0) {
+    throw new ConflictError(
+      `A conta tem ${sheets} folha(s) de serviço e ${projects} obra(s) associadas. Desative a conta em vez de eliminar, para preservar o histórico.`
+    );
+  }
   // ON DELETE CASCADE em profiles/work_sheets/entradas/worker_projects/weekly_email_log;
   // SET NULL em invites/notifications/rubricas/invite_tokens.
   await db.delete(users).where(eq(users.id, targetId));
+  await recordAudit(db, {
+    actor,
+    action: "user.delete",
+    entityType: "user",
+    entityId: targetId,
+    details: {
+      email: existing.user.email,
+      full_name: existing.profile?.fullName ?? null,
+      role: existing.profile?.role ?? null,
+    },
+  });
 }
 
 export async function setUserDisabled(
@@ -462,6 +654,19 @@ export async function setUserDisabled(
     })
     .where(eq(users.id, targetId))
     .returning();
+  if (disabled) {
+    await revokeAllUserSessionRows(db, { userId: targetId });
+  }
+  await recordAudit(db, {
+    actor,
+    action: disabled ? "user.disable" : "user.enable",
+    entityType: "user",
+    entityId: targetId,
+    details: {
+      email: existing.user.email,
+      full_name: existing.profile?.fullName ?? null,
+    },
+  });
   return toUserDTO(updated);
 }
 
@@ -482,6 +687,13 @@ export async function adminSetPassword(
       bumpTokenVersion: true,
       markResetTokensUsed: true,
     });
+  });
+  await recordAudit(db, {
+    actor,
+    action: "user.password.admin_set",
+    entityType: "user",
+    entityId: targetId,
+    details: { email: existing.user.email, sessions_revoked: true },
   });
 }
 

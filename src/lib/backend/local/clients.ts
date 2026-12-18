@@ -6,6 +6,7 @@ import type { Actor } from "../authz";
 import { ForbiddenError, NotFoundError } from "../errors";
 import type { ClientDTO, ClientInput } from "../types";
 import { optionalString, requireString, requireUuid } from "../validation";
+import { recordAudit } from "@/lib/audit";
 import type { DbExecutor } from "./executor";
 import { toClientDTO } from "./mappers";
 
@@ -85,6 +86,13 @@ export async function createClient(db: DbExecutor, actor: Actor, input: ClientIn
   const name = requireString(input.name, "name", { max: 200 });
   const logoUrl = optionalString(input.logo_url, "logo_url", { max: 2048 });
   const [row] = await db.insert(clients).values({ name, logoUrl }).returning();
+  await recordAudit(db, {
+    actor,
+    action: "client.create",
+    entityType: "client",
+    entityId: row.id,
+    details: { name: row.name },
+  });
   return toClientDTO(row);
 }
 
@@ -104,20 +112,38 @@ export async function updateClient(
     if (rows.length === 0) throw new NotFoundError("Cliente não encontrado.");
     return toClientDTO(rows[0]);
   }
+  const beforeRows = await db.select().from(clients).where(eq(clients.id, targetId)).limit(1);
+  if (beforeRows.length === 0) throw new NotFoundError("Cliente não encontrado.");
   const rows = await db.update(clients).set(updates).where(eq(clients.id, targetId)).returning();
   if (rows.length === 0) throw new NotFoundError("Cliente não encontrado.");
+  await recordAudit(db, {
+    actor,
+    action: "client.update",
+    entityType: "client",
+    entityId: targetId,
+    details: {
+      before: { name: beforeRows[0].name, logo_url: beforeRows[0].logoUrl },
+      after: { name: rows[0].name, logo_url: rows[0].logoUrl },
+    },
+  });
   return toClientDTO(rows[0]);
 }
 
 export async function deleteClient(db: Database, actor: Actor, id: string): Promise<void> {
   requireWrite(actor);
   const targetId = requireUuid(id, "id");
-  const rows = await db.select({ id: clients.id }).from(clients).where(eq(clients.id, targetId)).limit(1);
+  const rows = await db.select({ id: clients.id, name: clients.name }).from(clients).where(eq(clients.id, targetId)).limit(1);
   if (rows.length === 0) throw new NotFoundError("Cliente não encontrado.");
   // As obras mantêm-se, ficam sem cliente (equivalente à action atual).
   await db.transaction(async (tx) => {
     await tx.update(projects).set({ clientId: null }).where(eq(projects.clientId, targetId));
     await tx.delete(clients).where(eq(clients.id, targetId));
   });
+  await recordAudit(db, {
+    actor,
+    action: "client.delete",
+    entityType: "client",
+    entityId: targetId,
+    details: { name: rows[0].name },
+  });
 }
-

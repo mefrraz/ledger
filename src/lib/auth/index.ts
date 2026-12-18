@@ -28,13 +28,17 @@ export {
   hashPassword,
   verifyPassword,
   validatePasswordPolicy,
+  passwordPolicyError,
   isPasswordHash,
   MIN_PASSWORD_LENGTH,
   MAX_PASSWORD_LENGTH,
+  PASSWORD_POLICY_HINT,
+  PASSWORD_POLICY_RULES,
   PasswordPolicyError,
 } from "./password";
 export {
   generateOpaqueToken,
+  generateTemporaryPassword,
   generateInviteCode,
   hashToken,
   hashApiKey,
@@ -44,6 +48,28 @@ export {
   INVITE_TOKEN_TTL_MS,
   PASSWORD_RESET_TTL_MS,
 } from "./tokens";
+export {
+  SESSION_TTL_MS,
+  deriveLegacySessionId,
+  type CreateUserSessionInput,
+} from "./sessions";
+export {
+  EMAIL_VERIFICATION_TTL_MS,
+  createEmailVerificationToken,
+  consumeEmailVerificationToken,
+  markEmailVerified,
+  markEmailUnverified,
+  invalidateEmailVerificationTokens,
+} from "@/lib/email-verification";
+export { recordAudit, listAuditLog, sanitizeAuditDetails } from "@/lib/audit";
+export {
+  recordEmailLog,
+  listEmailLogs,
+  createDbEmailLogSink,
+  sanitizeEmailError,
+  type EmailLogRecord,
+  type EmailLogSink,
+} from "@/lib/email-log";
 export {
   enforceAuthRateLimit,
   checkAuthRateLimit,

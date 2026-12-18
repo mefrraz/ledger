@@ -6,7 +6,8 @@
  * de exemplo para o trabalhador 1.
  *
  * Uso: npm run db:seed
- * Password dos trabalhadores criados: env SEED_PASSWORD (mín. 8) ou aleatória
+ * Password dos trabalhadores criados: env SEED_PASSWORD (política v10.7: mín. 10,
+ * pelo menos 3 de minúsculas/maiúsculas/números/símbolos) ou aleatória
  * (impressa uma única vez no output). Se o utilizador já existir, não altera
  * a password nem dados existentes.
  */
@@ -42,11 +43,24 @@ async function main() {
   const lastMonday = addDays(thisMonday, -7);
 
   let seedPassword = process.env.SEED_PASSWORD;
-  if (seedPassword && seedPassword.length < 8) {
-    console.error("[erro] SEED_PASSWORD deve ter pelo menos 8 caracteres.");
-    process.exit(1);
+  if (seedPassword) {
+    const classes =
+      (/[a-z]/.test(seedPassword) ? 1 : 0) +
+      (/[A-Z]/.test(seedPassword) ? 1 : 0) +
+      (/[0-9]/.test(seedPassword) ? 1 : 0) +
+      (/[^A-Za-z0-9\s]/.test(seedPassword) ? 1 : 0);
+    if (
+      seedPassword.length < 10 ||
+      seedPassword.length > 128 ||
+      classes < 3
+    ) {
+      console.error(
+        "[erro] SEED_PASSWORD deve ter 10 a 128 caracteres e incluir pelo menos 3 de: minúsculas, maiúsculas, números e símbolos."
+      );
+      process.exit(1);
+    }
   }
-  if (!seedPassword) seedPassword = crypto.randomBytes(9).toString("base64url");
+  if (!seedPassword) seedPassword = `Ledger-${crypto.randomBytes(9).toString("base64url")}9!`;
 
   const pool = createPool();
   const client = await pool.connect();
@@ -102,7 +116,7 @@ async function main() {
       } else {
         const hash = await hashPassword(seedPassword);
         const inserted = await client.query(
-          `INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id`,
+          `INSERT INTO users (email, password_hash, email_verified_at) VALUES ($1, $2, now()) RETURNING id`,
           [def.email, hash]
         );
         id = inserted.rows[0].id;

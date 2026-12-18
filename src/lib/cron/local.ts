@@ -79,10 +79,21 @@ export async function runLocalCron(options: LocalCronOptions = {}): Promise<Loca
     if (notifications.length > 0) {
       if (config.adminDigest) {
         try {
-          await mail.sendNotificationDigest({
-            to: adminEmail,
-            notifications: notifications.map((n) => ({ message: n.message, createdAt: n.created_at })),
-          });
+          await mail.sendNotificationDigest(
+            {
+              to: adminEmail,
+              notifications: notifications.map((n) => ({ message: n.message, createdAt: n.created_at })),
+            },
+            {
+              actor: SYSTEM_ACTOR,
+              context: {
+                source: "cron",
+                kind: "notification_digest",
+                count: notifications.length,
+                notification_ids: notifications.map((n) => n.id),
+              },
+            }
+          );
           await backend.markNotificationsEmailed(actor, notifications.map((n) => n.id));
           result.notifications = { sent: 1, failed: 0, grouped: notifications.length };
         } catch (error) {
@@ -94,7 +105,13 @@ export async function runLocalCron(options: LocalCronOptions = {}): Promise<Loca
         let failed = 0;
         for (const n of notifications) {
           try {
-            await mail.sendNotification({ to: adminEmail, message: n.message });
+            await mail.sendNotification(
+              { to: adminEmail, message: n.message },
+              {
+                actor: SYSTEM_ACTOR,
+                context: { source: "cron", kind: "notification", notification_id: n.id },
+              }
+            );
             await backend.markNotificationsEmailed(actor, [n.id]);
             sent++;
           } catch (error) {
@@ -139,11 +156,17 @@ export async function runLocalCron(options: LocalCronOptions = {}): Promise<Loca
     let remindFailed = 0;
     for (const w of missing) {
       try {
-        const sendResult = await mail.sendWeeklyReminder({
-          to: w.email!,
-          fullName: w.full_name,
-          weekStart: lastMonday,
-        });
+        const sendResult = await mail.sendWeeklyReminder(
+          {
+            to: w.email!,
+            fullName: w.full_name,
+            weekStart: lastMonday,
+          },
+          {
+            actor: SYSTEM_ACTOR,
+            context: { source: "cron", kind: "weekly_reminder", worker_id: w.id, week_start: lastMonday },
+          }
+        );
         if (sendResult.sent) {
           await backend.recordWeeklyEmail(actor, {
             worker_id: w.id,
@@ -173,12 +196,18 @@ export async function runLocalCron(options: LocalCronOptions = {}): Promise<Loca
         0
       );
       try {
-        const sendResult = await mail.sendWeeklyStats({
-          to: w.email,
-          fullName: w.full_name,
-          totalHours: formatHours(totalMinutes),
-          sheetsCount: workerSheets.length,
-        });
+        const sendResult = await mail.sendWeeklyStats(
+          {
+            to: w.email,
+            fullName: w.full_name,
+            totalHours: formatHours(totalMinutes),
+            sheetsCount: workerSheets.length,
+          },
+          {
+            actor: SYSTEM_ACTOR,
+            context: { source: "cron", kind: "weekly_stats", worker_id: w.id, week_start: lastMonday },
+          }
+        );
         if (sendResult.sent) {
           await backend.recordWeeklyEmail(actor, {
             worker_id: w.id,
@@ -222,7 +251,18 @@ export async function runLocalCron(options: LocalCronOptions = {}): Promise<Loca
     let failed = 0;
     for (const w of missing) {
       try {
-        const sendResult = await mail.sendFridayReminder({ to: w.email!, fullName: w.full_name });
+        const sendResult = await mail.sendFridayReminder(
+          { to: w.email!, fullName: w.full_name },
+          {
+            actor: SYSTEM_ACTOR,
+            context: {
+              source: "cron",
+              kind: "friday_reminder",
+              worker_id: w.id,
+              week_start: thisMonday,
+            },
+          }
+        );
         if (sendResult.sent) {
           await backend.recordWeeklyEmail(actor, {
             worker_id: w.id,

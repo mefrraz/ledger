@@ -25,6 +25,8 @@ import {
 import { cronSlotKey, matchesCron } from "./schedule";
 import { runLocalCron, type LocalCronResult } from "./local";
 import type { EmailAutomationRunStatus } from "@/lib/types";
+import { recordAudit } from "@/lib/audit";
+import { SYSTEM_ACTOR } from "@/lib/backend/authz";
 
 export type AutomationRunMode = "scheduled" | "manual";
 
@@ -314,6 +316,23 @@ export async function runManualCron(
     let detail = formatRunDetail(result);
     if (warning) detail = `${warning} ${detail}`;
     await finalizeAutomationRun(db, { now, mode: "manual", status, detail });
+    await recordAudit(db, {
+      actor: options.actor ?? SYSTEM_ACTOR,
+      action: "cron.run.manual",
+      entityType: "cron",
+      entityId: "notify-emails",
+      details: {
+        status,
+        schedule: effective.cronSchedule,
+        timezone: timeZone,
+        warnings: warning ? [warning] : [],
+        notifications: result.notifications ?? null,
+        reminders: result.reminders ?? null,
+        stats: result.stats ?? null,
+        friday_reminders: result.fridayReminders ?? null,
+      },
+      now,
+    });
     return {
       ...result,
       mode: "manual",
@@ -332,6 +351,14 @@ export async function runManualCron(
         mode: "manual",
         status: "error",
         detail: `Erro: ${message}`,
+      });
+      await recordAudit(db, {
+        actor: options.actor ?? SYSTEM_ACTOR,
+        action: "cron.run.manual",
+        entityType: "cron",
+        entityId: "notify-emails",
+        details: { status: "error", error: message },
+        now,
       });
     } catch (recordError) {
       console.error(

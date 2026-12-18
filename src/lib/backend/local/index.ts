@@ -12,6 +12,8 @@ import * as apiKeys from "./api-keys";
 import * as weeklyEmailLog from "./weekly-email-log";
 import * as emailAutomation from "./email-automation";
 import * as rubricas from "./rubricas";
+import { listAuditLog } from "@/lib/audit";
+import { listEmailLogs } from "@/lib/email-log";
 
 export function createLocalBackend(db: Database): Backend {
   return {
@@ -24,6 +26,7 @@ export function createLocalBackend(db: Database): Backend {
     deleteUser: (actor, id) => users.deleteUser(db, actor, id),
     setUserDisabled: (actor, id, disabled) => users.setUserDisabled(db, actor, id, disabled),
     adminSetPassword: (actor, id, newPassword) => users.adminSetPassword(db, actor, id, newPassword),
+    listInviteStates: (actor, emails) => invites.listInviteStates(db, actor, emails),
 
     // Clientes
     listClients: (actor, options) => clients.listClients(db, actor, options),
@@ -97,6 +100,10 @@ export function createLocalBackend(db: Database): Backend {
     getEmailAutomationSettings: (actor) => emailAutomation.getEmailAutomationSettings(db, actor),
     updateEmailAutomationSettings: (actor, input) =>
       emailAutomation.updateEmailAutomationSettings(db, actor, input),
+
+    // Auditoria e registo de emails (leitura apenas)
+    listAuditLog: (actor, filter) => listAuditLog(db, actor, filter),
+    listEmailLog: (actor, filter) => listEmailLogs(db, actor, filter),
 
     // Rubricas
     listRubricas: (actor, filter) => rubricas.listRubricas(db, actor, filter),

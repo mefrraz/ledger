@@ -30,7 +30,10 @@ import type {
 } from "../types";
 import type { InviteTokenRow } from "@/lib/db/schema";
 
-export function toProfileDTO(row: ProfileRow, extras: { disabled?: boolean } = {}): ProfileDTO {
+export function toProfileDTO(
+  row: ProfileRow,
+  extras: { disabled?: boolean; emailVerifiedAt?: Date | null; lastLoginAt?: Date | null } = {}
+): ProfileDTO {
   const dto: ProfileDTO = {
     id: row.id,
     full_name: row.fullName,
@@ -44,6 +47,8 @@ export function toProfileDTO(row: ProfileRow, extras: { disabled?: boolean } = {
     updated_at: row.updatedAt,
   };
   if (extras.disabled !== undefined) dto.disabled = extras.disabled;
+  if (extras.emailVerifiedAt !== undefined) dto.email_verified_at = extras.emailVerifiedAt;
+  if (extras.lastLoginAt !== undefined) dto.last_login_at = extras.lastLoginAt;
   return dto;
 }
 

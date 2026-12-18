@@ -7,6 +7,7 @@ import Image from "next/image";
 import toast from "react-hot-toast";
 import { formatName } from "@/lib/utils";
 import { brand } from "@/lib/brand";
+import { MIN_PASSWORD_LENGTH, PASSWORD_POLICY_HINT, passwordPolicyError } from "@/lib/password-policy";
 
 /** Registo do modo cloud (Supabase Auth + convites). Mantido para compatibilidade. */
 export default function SignupCloudForm() {
@@ -18,6 +19,8 @@ export default function SignupCloudForm() {
   const router = useRouter();
   const handle = async (e: React.FormEvent) => {
     e.preventDefault();
+    const policyError = passwordPolicyError(password);
+    if (policyError) { toast.error(policyError); return; }
     setLoading(true);
     const supabase = createClient();
     const check = await fetch("/api/check-invite", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: inviteCode }) });
@@ -51,7 +54,7 @@ export default function SignupCloudForm() {
           <div><label htmlFor="inviteCode" className="label-field">Código de convite</label><input id="inviteCode" type="text" required value={inviteCode} onChange={(e) => setInviteCode(e.target.value.toUpperCase())} className="input-field" placeholder="Código fornecido pela organização" /></div>
           <div><label htmlFor="fullName" className="label-field">Nome completo</label><input id="fullName" type="text" required value={fullName} onChange={(e) => setFullName(e.target.value)} onBlur={() => setFullName(formatName(fullName))} className="input-field" placeholder="João Silva" /></div>
           <div><label htmlFor="email" className="label-field">Email</label><input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="input-field" placeholder="o.seu@email.com" /></div>
-          <div><label htmlFor="password" className="label-field">Password</label><input id="password" type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder="Mínimo 6 caracteres" /></div>
+          <div><label htmlFor="password" className="label-field">Password</label><input id="password" type="password" required minLength={MIN_PASSWORD_LENGTH} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder={`Mínimo ${MIN_PASSWORD_LENGTH} caracteres`} /><p className="text-xs text-brand-muted mt-1">{PASSWORD_POLICY_HINT}</p></div>
           <button type="submit" disabled={loading} className="btn-primary w-full">{loading ? "A criar conta…" : "Criar conta"}</button>
           <p className="text-center text-xs text-brand-muted">Já tem conta? <Link href="/auth/login" className="font-semibold text-brand-dark hover:text-brand-gold transition-colors">Entrar</Link></p>
         </form>

@@ -85,7 +85,7 @@ async function localResendInvite(request: Request): Promise<NextResponse> {
         to: result.user.email,
         fullName: result.profile.full_name,
         token: result.token,
-      });
+      }, { actor, context: { source: "resend-invite", kind: "resend_invite", user_id: result.user.id } });
       emailSent = mail.sent;
     } catch (mailError) {
       console.error("[resend-invite] email error:", mailError instanceof Error ? mailError.message : mailError);

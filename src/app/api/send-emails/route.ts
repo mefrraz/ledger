@@ -185,6 +185,9 @@ async function localSend(request: Request): Promise<NextResponse> {
             sheets_count: String(workerSheets.length),
             obra_atual: obraAtual,
           },
+        }, {
+          actor,
+          context: { source: "composer", kind: "custom", worker_id: w.id },
         });
         if (result.sent) sent++;
         else failed++;

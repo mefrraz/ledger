@@ -8,7 +8,7 @@ Plataforma de gestão de folhas de serviço semanais, preparada para instalaçã
 
 A aplicação é genérica e **white-label**: a marca (nome, logótipo, favicon e cores) é definida por variáveis de ambiente e ficheiros em `public/`. O repositório é entregue com a marca neutra **Ledger**, sem referências a empresas, domínios ou serviços externos.
 
-**Versão atual:** v10.6 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
+**Versão atual:** v10.7 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
 
 > **Método oficial de instalação:** Docker Compose. Ver o guia completo em [`docs/LOCAL.md`](docs/LOCAL.md).
 
@@ -99,11 +99,17 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 |---|---|
 | Dashboard | Estatísticas, submissões e pendentes |
 | Gestão de utilizadores | Criar, editar, eliminar e convidar |
+| Sessões de login | Listar sessões por utilizador e revogar uma ou todas em `/hr/users/[id]` (JWT revalidado na BD) |
+| Estado da conta e segurança | Estado da conta na API (`onboarded`, `last_login_at`, `invite_status`, `last_invite_at`, `email_verified_at`); política de password (10 a 128, 3 de 4 tipos) |
+| Verificação de email | `email_verified_at`, tokens de uso único (24 h), página `/auth/verify-email`, reenvio pelo admin/trabalhador; o login não é bloqueado por email não verificado |
+| Eliminar conta | Confirmação com `ADMIN_DELETE_PASSWORD`, guardas de último admin/RH e de contas com folhas/obras (alternativa: desativar) |
+| Auditoria | Registo de logins, contas, sessões, convites, obras/clientes, definições e cron em `/hr/auditoria` (leitura apenas, filtros e paginação) |
 | Ações em massa | Atribuir obra, eliminar e enviar emails |
 | Convites de acesso | Códigos com prazo, permissões e obras associadas |
 | Validação em massa | Validar várias folhas de uma vez |
 | Obras e clientes | CRUD completo |
 | Emails | Templates, envio em massa e lembretes |
+| Registo de emails | Tentativas de envio (`sent`/`failed`/`skipped`), provider, erro seguro e ator/contexto em `/hr/emails/log` |
 | Emails automáticos | Agenda cron configurável, ativar/desativar, pré-visualização, estado do transporte e última execução em `/hr/settings` |
 | API Keys | Chaves para API REST e MCP |
 
@@ -113,7 +119,8 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 |---|---|
 | API REST | `/api/v1` para trabalhadores, folhas, clientes, obras e validação |
 | Administração de colaboradores | `POST`/`PATCH`/`DELETE /api/v1/trabalhadores`, `resend-invite`, `reset-password`, `invite-link`, `obras`; chave `admin` |
-| Contas e obras | Criar conta (email pode ser diferente do email de RH), alterar email, desativar/reativar, reenviar convite, reset, atribuir obras; `external_ref` único para ligar a sistemas externos |
+| Contas e obras | Criar conta (email pode ser diferente do email de RH), alterar email (marca não verificado e envia verificação), desativar/reativar, reenviar convite, reset, verificar email (`verify-email`), atribuir obras; `external_ref` único para ligar a sistemas externos |
+| Estado da conta | `GET /api/v1/trabalhadores`, `?external_ref=` e `/:id` expõem `onboarded`, `last_login_at`, `invite_status` (`ativo`/`pendente`/`expirado`/`usado`/`sem_convite`), `last_invite_at`, `email_verified_at` e `created_at` sem quebrar campos atuais |
 | Leitura de obras | `GET /api/v1/trabalhadores?include=projects` e `GET /api/v1/obras` com `client_id`/`client_name` |
 | Servidor MCP | `/api/mcp` com ferramentas tipadas para clientes MCP |
 | API keys | Hash SHA-256, revogáveis e com permissões por role |
@@ -128,6 +135,8 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | `none` | Não envia; as respostas admin devolvem `invite.url`/`url` para o RH copiar o link |
 
 Com `smtp`/`gmail`, uma falha de envio não perde a conta: a resposta inclui o link de fallback. O Gmail exige uma **app password** (ou OAuth), não a password normal da conta.
+
+`EMAIL_REPLY_TO` (opcional, ex.: `rh@eqx.pt`) é aplicado por omissão a todos os emails. O `From` continua a vir de `EMAIL_FROM`: com Gmail mantém-se o endereço Gmail (DMARC de `eqx.pt`); para `rh@eqx.pt` no From é necessário SMTP autenticado de `mail.eqx.pt`. Todos os envios ficam registados em `email_log` (`/hr/emails/log`), sem tokens nem segredos.
 
 Os emails automáticos (notificações de submissão, lembretes de domingo/sexta e resumos semanais) seguem a agenda definida em `/hr/settings`, no fuso `TZ` (por omissão `Europe/Lisbon`). O sidecar chama o endpoint a cada minuto e a aplicação decide se é hora; ativar/desativar ou mudar a agenda não exige reiniciar o cron. Sem `EMAIL_TRANSPORT` configurado (ou com `none`), os envios automáticos ficam `skipped` e a UI mostra um aviso claro. Convites, reenvios e reposições de password manuais continuam independentes da agenda.
 
@@ -279,6 +288,9 @@ docs/
 ## Segurança
 
 - Nenhum segredo faz parte do repositório; `.env*` está no `.gitignore`, com exceção dos exemplos `.env.local.example` e `deploy/local/.env.example`.
+- Sessões de login registadas em `user_sessions`, revalidadas em cada acesso e revogáveis (uma ou todas) no painel; JWTs legados sem `sid` são adotados sem forçar logout em massa.
+- Password: 10 a 128 caracteres e pelo menos 3 de 4 tipos (minúsculas, maiúsculas, números, símbolos); contas existentes não são invalidadas até alterarem a password.
+- Auditoria central em `audit_log` (`/hr/auditoria`, leitura apenas) com detalhe sanitizado; retenção recomendada de 365 dias e limpeza manual via `scripts/prune-audit-log.mjs`.
 - O Postgres não é exposto fora da rede dos contentores; a app corre com utilizador não-root.
 - Gere `AUTH_SECRET`, `CRON_SECRET` e `POSTGRES_PASSWORD` antes do primeiro arranque.
 - Para exposição na Internet, coloque um reverse proxy com TLS (por exemplo Caddy, Nginx ou Traefik) à frente da porta da app e defina `APP_BIND=127.0.0.1`.
@@ -287,6 +299,20 @@ docs/
 ---
 
 ## Versão e estado
+
+### v10.7 (18/12/2026)
+
+- **Estado da conta na API**: `GET /api/v1/trabalhadores` (lista, `?external_ref=` e `/:id`) expõe `onboarded`, `last_login_at`, `invite_status`, `last_invite_at` e `email_verified_at`, mantendo os campos atuais; `last_login_at` é atualizado no login.
+- **Sessões**: nova tabela `user_sessions` integrada no JWT/Auth.js (`sid`), com revalidação em cada acesso, logout, expiração e revogação individual/total; sessões antigas são adotadas de forma determinística sem logout em massa. Painel em `/hr/users/[id]` (cartão **Sessões**). Password/email/role/desativar continuam a invalidar sessões via `token_version`.
+- **Verificação de email**: `users.email_verified_at` (contas existentes marcadas como verificadas na migração), tokens de uso único com hash/expiração (24 h), página `/auth/verify-email`, envio em novos registos/alteração de email/trabalhador e fallback de link no admin. O login não é bloqueado por email não verificado; o estado é visível no admin e em `/worker/settings`.
+- **Auditoria**: tabela `audit_log`, helper central com sanitização de detalhes, página `/hr/auditoria` (admin/RH, filtros por ação/ator/data e paginação, leitura apenas), retenção recomendada de 365 dias e script manual de limpeza.
+- **Eliminação de conta na UI**: botão no detalhe do utilizador com confirmação por `ADMIN_DELETE_PASSWORD`, guardas de último admin/RH e de contas com folhas/obras (bloqueia com `409` e indica desativar); alternativa **Desativar conta**; API existente mantida e auditada.
+- **Política de password**: 10 a 128 caracteres e pelo menos 3 de 4 tipos, aplicada em criação, set-password, reset, alteração, `create-admin` e `seed`; mensagens claras; contas existentes não são invalidadas.
+- **Registo de emails e Reply-To**: tabela `email_log` gravada pelo serviço de email (convites, resets, verificação, notificações, cron e personalizados), página `/hr/emails/log` com filtros; `EMAIL_REPLY_TO` em config/Compose/`.env.example` aplicado a todos os emails; suporte a `rh@eqx.pt` no From apenas com SMTP autenticado de `mail.eqx.pt` (sem inventar credenciais; Gmail mantém From + Reply-To).
+- **Migração**: `drizzle/0003_account_security_audit_email.sql` (4 tabelas novas + `users.email_verified_at` + backfill). Em produção ainda não aplicada nesta fase; o deploy é feito no fim com confirmação.
+- **Testes**: 147 testes (16 ficheiros), incluindo novos testes de integração em Postgres 16 descartável para sessões, callbacks JWT, verificação de email, política de password, estado da conta, eliminação, auditoria, email log, SMTP local e migração/backfill; `npm run typecheck`, `npm run lint`, `npm test` e `npm run build` passam; smoke HTTP local com servidor e BD temporários.
+
+**Fora do âmbito v10.7:** 2FA/TOTP/passkeys, SSO e permissões multi-RH (DSH #7).
 
 ### v10.6 (18/12/2026)
 
@@ -301,12 +327,15 @@ docs/
 
 ### O que falta
 
-- **Remetente `rh@eqx.pt`**: o envio pelo Gmail usa o endereço Gmail no `From` por causa do DMARC de eqx.pt; para mostrar `rh@eqx.pt` é preciso SMTP autenticado de `mail.eqx.pt` (password da caixa), "Send through your own mail server" no Gmail, ou ajuste de SPF/DKIM/DMARC. Ver `GUIA-SMTP-LEDGER.md` na instalação.
+- **Remetente `rh@eqx.pt`**: o envio pelo Gmail usa o endereço Gmail no `From` por causa do DMARC de eqx.pt; para mostrar `rh@eqx.pt` é preciso SMTP autenticado de `mail.eqx.pt` (password da caixa), "Send through your own mail server" no Gmail, ou ajuste de SPF/DKIM/DMARC. A v10.7 permite `EMAIL_REPLY_TO=rh@eqx.pt` e suporta `EMAIL_FROM` com `rh@eqx.pt` quando `EMAIL_TRANSPORT=smtp` aponta para `mail.eqx.pt`; as credenciais continuam a ser configuradas no `.env`. Ver `GUIA-SMTP-LEDGER.md` na instalação.
+- **2FA/TOTP/passkeys e SSO**: fora do âmbito v10.7; ficam para fase posterior.
+- **Verificação de email como bloqueio**: v10.7 expõe estado/aviso e reenvio; não bloqueia login nem folhas. Funcionalidades sensíveis podem exigir email verificado numa fase futura.
+- **Limpeza de auditoria/email log**: manual (`scripts/prune-audit-log.mjs`), não agendada nem executada nesta fase.
 - **Sincronização Monday**: desenho Monday-first (webhook + reconciliação) documentado; implementação pendente.
 - **Testes de browser**: Playwright preparado, mas sem execução e2e num browser real no servidor.
 - **Modo cloud**: preservado e compilado, sem validação contra Supabase real.
 - **Múltiplas réplicas**: rate limit em memória; usar Redis/proxy se houver mais de uma instância.
-- **Eliminar conta no DSH**: a API admin tem `DELETE` com `ADMIN_DELETE_PASSWORD`; a interface de Colaboradores usa desativar/reativar.
+- **Eliminar conta no DSH**: a interface de Colaboradores do DSH usa desativar/reativar; no Ledger, `/hr/users/[id]` já permite eliminar (com `ADMIN_DELETE_PASSWORD` e guardas para contas com folhas/obras) ou desativar.
 
 ---
 

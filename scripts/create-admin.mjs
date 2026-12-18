@@ -23,7 +23,28 @@ import { createPool } from "./lib/db.mjs";
 import { hashPassword } from "./lib/argon2.mjs";
 
 const ROLES = new Set(["admin", "hr", "worker"]);
-const MIN_PASSWORD_LENGTH = 8;
+const MIN_PASSWORD_LENGTH = 10;
+const MAX_PASSWORD_LENGTH = 128;
+
+// Espelha src/lib/password-policy.ts (v10.7): 10..128 e pelo menos 3 de 4 tipos.
+function passwordPolicyError(password) {
+  if (typeof password !== "string" || password.length === 0) return "A password é obrigatória.";
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return `A password deve ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`;
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return `A password não pode exceder ${MAX_PASSWORD_LENGTH} caracteres.`;
+  }
+  let classes = 0;
+  if (/[a-z]/.test(password)) classes += 1;
+  if (/[A-Z]/.test(password)) classes += 1;
+  if (/[0-9]/.test(password)) classes += 1;
+  if (/[^A-Za-z0-9\s]/.test(password)) classes += 1;
+  if (classes < 3) {
+    return "A password deve incluir pelo menos 3 destes 4 tipos: letras minúsculas, letras maiúsculas, números e símbolos.";
+  }
+  return null;
+}
 
 function parseArgs(argv) {
   const args = { resetPassword: false };
@@ -108,13 +129,12 @@ async function main() {
       if (!password) {
         throw new Error("Password obrigatória para criar o utilizador: --password ou ADMIN_PASSWORD.");
       }
-      if (password.length < MIN_PASSWORD_LENGTH) {
-        throw new Error(`A password deve ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`);
-      }
+      const policyError = passwordPolicyError(password);
+      if (policyError) throw new Error(policyError);
       const passwordHash = await hashPassword(password);
       const fullName = name?.trim() || email.split("@")[0];
       const inserted = await client.query(
-        `INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id`,
+        `INSERT INTO users (email, password_hash, email_verified_at) VALUES ($1, $2, now()) RETURNING id`,
         [email, passwordHash]
       );
       userId = inserted.rows[0].id;
@@ -139,9 +159,8 @@ async function main() {
 
       if (resetPassword) {
         if (!password) throw new Error("--reset-password exige --password/ADMIN_PASSWORD.");
-        if (password.length < MIN_PASSWORD_LENGTH) {
-          throw new Error(`A password deve ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`);
-        }
+        const policyError = passwordPolicyError(password);
+        if (policyError) throw new Error(policyError);
         const passwordHash = await hashPassword(password);
         await client.query(
           `UPDATE users SET password_hash = $2, token_version = token_version + 1 WHERE id = $1`,

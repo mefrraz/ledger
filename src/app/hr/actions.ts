@@ -10,6 +10,11 @@ import type { Actor } from "@/lib/backend/authz";
 import { isLocalMode } from "@/lib/config";
 import { runManualCron, runScheduledCron } from "@/lib/cron/automation";
 import type { EmailAutomationSettingsDTO } from "@/lib/backend/types";
+import { getConfig } from "@/lib/config";
+import { getEmailService } from "@/lib/email";
+import { getEmployeeAdminService } from "@/lib/employees-admin";
+import { validatePasswordPolicy } from "@/lib/auth/password";
+import { passwordPolicyError } from "@/lib/password-policy";
 
 export interface ActionResult {
   success?: boolean;
@@ -21,6 +26,9 @@ export interface ActionResult {
   warning?: string;
   reason?: string;
   settings?: EmailAutomationSettingsDTO;
+  sent?: boolean;
+  url?: string;
+  verification?: { sent: boolean; url: string | null; error?: string };
 }
 
 async function localAction(fn: (actor: Actor) => Promise<ActionResult>): Promise<ActionResult> {
@@ -90,13 +98,27 @@ export async function adminUpdateUser(userId: string, data: { email?: string; pa
       const email = data.email?.trim();
       const password = data.password;
       if (!email && !password) return { success: true, skipped: true };
-      if (password && password.length < 8) {
-        return { error: "A password deve ter pelo menos 8 caracteres." };
-      }
+      if (password) validatePasswordPolicy(password);
+      const before = await backend.getProfile(actor, userId);
       if (email) await backend.updateProfile(actor, userId, { email });
       if (password) await backend.adminSetPassword(actor, userId, password);
+      let verification: ActionResult["verification"];
+      const emailChanged =
+        Boolean(email) && (before.email ?? "").trim().toLowerCase() !== email!.toLowerCase();
+      if (emailChanged) {
+        try {
+          const delivery = await getEmployeeAdminService().sendEmailVerification(actor, userId);
+          verification = { sent: delivery.sent, url: delivery.url, ...(delivery.error ? { error: delivery.error } : {}) };
+        } catch (error) {
+          verification = {
+            sent: false,
+            url: null,
+            error: toBackendError(error).message,
+          };
+        }
+      }
       revalidatePath("/hr", "layout");
-      return { success: true };
+      return { success: true, ...(verification ? { verification } : {}) };
     });
   }
 
@@ -119,7 +141,11 @@ export async function adminUpdateUser(userId: string, data: { email?: string; pa
 
   const updateData: Record<string, string> = {};
   if (data.email) { updateData.email = data.email; }
-  if (data.password && data.password.length >= 6) { updateData.password = data.password; }
+  if (data.password) {
+    const policyError = passwordPolicyError(data.password);
+    if (policyError) return { error: policyError };
+    updateData.password = data.password;
+  }
 
   if (Object.keys(updateData).length === 0) {
     return { success: true, skipped: true };
@@ -177,7 +203,8 @@ export async function changeOwnPassword(currentPassword: string, newPassword: st
     const anon = createSupabaseClient(url, anonKey);
     const { error: reauthError } = await anon.auth.signInWithPassword({ email: user.email, password: currentPassword });
     if (reauthError) return { error: "Password atual incorreta." };
-    if (typeof newPassword !== "string" || newPassword.length < 6) return { error: "Mínimo 6 caracteres." };
+    const policyError = passwordPolicyError(newPassword);
+    if (policyError) return { error: policyError };
     const { error } = await supabase.auth.updateUser({ password: newPassword });
     if (error) return { error: error.message };
     return { success: true };
@@ -572,4 +599,91 @@ export async function saveEmailAutomationSettings(input: {
     revalidatePath("/hr", "layout");
     return { success: true, settings };
   });
+}
+
+// ── Sessões (admin/RH, modo local) ──────────────────────────────────────────
+
+/** Desativa ou reativa uma conta (alternativa à eliminação; invalida sessões). */
+export async function setUserDisabled(userId: string, disabled: boolean): Promise<ActionResult> {
+  if (!isLocalMode()) return { error: "Disponível apenas no modo local." };
+  return localAction(async (actor) => {
+    await getBackend().setUserDisabled(actor, userId, disabled);
+    revalidatePath("/hr", "layout");
+    return { success: true };
+  });
+}
+
+/** Revoga uma sessão específica de um utilizador. */
+export async function revokeUserSession(userId: string, sessionId: string): Promise<ActionResult> {
+  if (!isLocalMode()) return { error: "Disponível apenas no modo local." };
+  return localAction(async (actor) => {
+    await getAuthService().revokeSession(actor, userId, sessionId);
+    revalidatePath("/hr", "layout");
+    return { success: true };
+  });
+}
+
+/** Termina todas as sessões do utilizador (revoga sessões + incrementa token_version). */
+export async function revokeAllUserSessions(userId: string): Promise<ActionResult> {
+  if (!isLocalMode()) return { error: "Disponível apenas no modo local." };
+  return localAction(async (actor) => {
+    const result = await getAuthService().revokeAllUserSessions(actor, userId);
+    revalidatePath("/hr", "layout");
+    return { success: true, count: result.revoked };
+  });
+}
+
+// ── Verificação de email (modo local) ───────────────────────────────────────
+
+/** Emite e envia um link de verificação para outro utilizador (admin/RH). */
+export async function sendUserVerificationEmail(userId: string): Promise<ActionResult> {
+  if (!isLocalMode()) return { error: "Disponível apenas no modo local." };
+  return localAction(async (actor) => {
+    const delivery = await getEmployeeAdminService().sendEmailVerification(actor, userId);
+    revalidatePath("/hr", "layout");
+    return {
+      success: true,
+      sent: delivery.sent,
+      url: delivery.url ?? undefined,
+      reason: delivery.error,
+    };
+  });
+}
+
+/** O próprio utilizador pede um novo link de verificação para o seu email. */
+export async function sendOwnVerificationEmail(): Promise<ActionResult> {
+  if (!isLocalMode()) return { error: "Disponível apenas no modo local." };
+  try {
+    const user = await requireUser();
+    const actor: Actor = {
+      kind: "user",
+      userId: user.id,
+      role: user.role,
+      email: user.email,
+      fullName: user.fullName,
+    };
+    const issued = await getAuthService().issueEmailVerification(actor, user.id);
+    const url = `${getConfig().appUrl}/auth/verify-email?token=${encodeURIComponent(issued.token)}`;
+    try {
+      const mail = await getEmailService().sendEmailVerification(
+        { to: issued.user.email, fullName: issued.profile.full_name, token: issued.token },
+        { actor, context: { source: "self-service", kind: "email_verification", user_id: user.id } }
+      );
+      return {
+        success: true,
+        sent: mail.sent,
+        url,
+        reason: mail.sent ? undefined : mail.reason || "Email não configurado.",
+      };
+    } catch (error) {
+      return {
+        success: true,
+        sent: false,
+        url,
+        reason: toBackendError(error).message,
+      };
+    }
+  } catch (error) {
+    return { error: toBackendError(error).message };
+  }
 }

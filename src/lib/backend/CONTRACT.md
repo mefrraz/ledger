@@ -29,6 +29,7 @@ A indentação e os nomes de campos seguem o schema existente (snake_case), para
 | `EMAIL_TRANSPORT` | não | `auto` | `auto` (SMTP_HOST + remetente -> smtp; senao Gmail -> gmail; senao none), `smtp`, `gmail`, `json` (captura em memoria, dev/testes), `none`. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | smtp | port 587, secure false | `EMAIL_TRANSPORT=smtp` exige `SMTP_HOST` e (`EMAIL_FROM` ou `SMTP_USER`). |
 | `EMAIL_FROM` | recomendado | `SMTP_USER` ou `GMAIL_USER` | Remetente; aceita `Nome <email>`. |
+| `EMAIL_REPLY_TO` | não | - | Reply-To por omissão para todos os emails (validado como email ou `Nome <email>`). |
 | `GMAIL_USER`, `GMAIL_APP_PASSWORD` | gmail | - | Compatibilidade com o modo cloud (Gmail). |
 | `NEXT_PUBLIC_APP_NAME`, `NEXT_PUBLIC_APP_SHORT_NAME`, `NEXT_PUBLIC_LOGO_URL`, `NEXT_PUBLIC_FAVICON_URL`, `NEXT_PUBLIC_BRAND_*`, `NEXT_PUBLIC_EMAIL_*` | não | Ledger neutro | Marca. `NEXT_PUBLIC_*` sao embutidas no build do Next (build args no Docker). |
 | `ADMIN_PASSWORD`, `ADMIN_NAME`, `ADMIN_ROLE`, `ADMIN_RESET_PASSWORD`, `SEED_PASSWORD` | nao | - | Apenas scripts (`create-admin`, `db:seed`); nao sao necessarias em runtime. |
@@ -41,14 +42,18 @@ Nota de compatibilidade cloud: o codigo cloud existente nao le `DATA_BACKEND`; c
 
 ## 2. Base de dados local (Drizzle)
 
-Ficheiros: `src/lib/db/schema.ts`, `src/lib/db/index.ts`, `src/lib/db/errors.ts`, `drizzle.config.ts`, `drizzle/0000_init_local.sql`, `drizzle/0001_triggers.sql`, `drizzle/0002_email_automation_settings.sql`, `drizzle/meta/*`.
+Ficheiros: `src/lib/db/schema.ts`, `src/lib/db/index.ts`, `src/lib/db/errors.ts`, `drizzle.config.ts`, `drizzle/0000_init_local.sql`, `drizzle/0001_triggers.sql`, `drizzle/0002_email_automation_settings.sql`, `drizzle/0003_account_security_audit_email.sql`, `drizzle/meta/*`.
 
-- 15 tabelas: `users`, `profiles`, `password_reset_tokens`, `clients`, `projects`, `work_sheets`, `work_entries`, `worker_projects`, `notifications`, `invites`, `invite_tokens`, `api_keys`, `weekly_email_log`, `email_automation_settings`, `rubricas`.
+- 19 tabelas: `users`, `profiles`, `password_reset_tokens`, `user_sessions`, `email_verification_tokens`, `audit_log`, `email_log`, `clients`, `projects`, `work_sheets`, `work_entries`, `worker_projects`, `notifications`, `invites`, `invite_tokens`, `api_keys`, `weekly_email_log`, `email_automation_settings`, `rubricas`.
 - **`email_automation_settings`**: singleton (`id = 1`), `enabled`, `cron_schedule` (5 campos, 1..100 chars), `updated_at`, `updated_by` -> `profiles`, `last_run_at`, `last_run_status` (`running`/`success`/`partial`/`error`/`skipped`), `last_run_detail`, `last_run_mode` (`scheduled`/`manual`), `last_scheduled_slot` (dedupe do minuto local). Criada vazia; sem linha, a app usa o fallback `CRON_SCHEDULE`.
 - **Nao existe tabela `shifts`** no v10.5: `012_shifts.sql` cria a coluna `work_entries.shift` (`morning` | `afternoon`), que foi preservada. O turno e' sempre `work_entries.shift`.
 - **Sem RLS**: a autorizacao e' feita em `src/lib/backend` (e nos helpers de auth). Nao ha politicas nem `auth.uid()`.
 - **`profiles`**: `id` FK -> `users.id` ON DELETE CASCADE. `profiles.role` e' a fonte unica do role (`worker` | `admin` | `hr`). `profiles.email` espelha `users.email` (indice unico em `lower(email)`). `profiles.external_ref` (texto, unico, nullable) mapeia IDs externos. `onboarded` e `requires_approval` como no Supabase.
-- **`users`**: `id`, `email` (unico, sempre normalizado em minusculas pelos servicos), `password_hash` (Argon2id), `disabled`, `token_version` (invalidacao de sessoes), `last_login_at`, timestamps.
+- **`users`**: `id`, `email` (unico, sempre normalizado em minusculas pelos servicos), `password_hash` (Argon2id), `disabled`, `token_version` (invalidacao de sessoes), `last_login_at`, `email_verified_at` (v10.7; contas existentes no backfill ficam verificadas com `created_at`), timestamps.
+- **`user_sessions`** (v10.7): `id` (UUID = `sid` no JWT), `user_id` -> `users` CASCADE, `created_at`, `last_seen`, `expires_at` (7 dias), `ip`, `user_agent`, `revoked_at`. JWT legado sem `sid` é adotado com id determinístico (`deriveLegacySessionId`, baseado em `user_id` + `jti`).
+- **`email_verification_tokens`** (v10.7): `user_id` -> `users` CASCADE, `email` (tem de coincidir com o email atual), `token_hash` (SHA-256 unico), `expires_at` (24 h), `used_at`, `created_at`.
+- **`audit_log`** (v10.7): `actor_type` (`user`/`apiKey`/`system`/`anonymous`), `actor_id` (sem FK), `actor_email`, `actor_role`, `actor_label`, `action`, `entity_type`, `entity_id`, `details` (jsonb limitado/sanitizado), `ip`, `user_agent`, `created_at`. Ações estáveis: `auth.login.success|failed`, `auth.logout`, `session.revoke|revoke_all`, `user.create|update|email.change|role.change|disable|enable|delete|activate|password.*`, `invite.create|resend|code.create|code.delete|code.consume`, `client.*`, `project.*`, `settings.email_automation.update`, `cron.run.manual`, `email_verification.request|confirm`.
+- **`email_log`** (v10.7): `type` (`invite`, `resend_invite`, `password_reset`, `email_verification`, `notification`, `notification_digest`, `weekly_reminder`, `weekly_stats`, `friday_reminder`, `custom`, `generic`), `recipient`, `subject`, `status` (`sent`/`failed`/`skipped`), `error` (sanitizado), `provider`, `message_id`, `actor_type`/`actor_id`/`actor_email`/`actor_role`, `context` (jsonb limitado), `created_at`. Nunca guarda tokens/links completos.
 - **`password_reset_tokens`**: `user_id`, `token_hash` (SHA-256 hex, unico), `expires_at` (1 hora), `used_at` (uso unico), `created_at`.
 - **`invite_tokens`**: `email`, `full_name`, `token` (SHA-256 hex do token entregue ao utilizador, unico), `created_by` -> `users`, `used_at`, `expires_at` (7 dias), `created_at`. **O token em claro nunca e' guardado.**
 - **`invites`**: `code` unico, `label`, `expires_at`, `created_by`/`used_by` -> `profiles`, `role` (`worker` | `admin`), `requires_approval`, `project_ids` `uuid[]`, `used_at`.
@@ -88,22 +93,24 @@ Ficheiros: `src/lib/auth/{config,next-auth,index,session,middleware,cookies,serv
   - `getCurrentUser(): Promise<AuthUser | null>`, `requireUser(): Promise<AuthUser>` (401), `requireRole(...roles): Promise<AuthUser>` (403).
   - `getSessionActor()`, `requireActor()` -> `Actor` para o backend.
   - `getApiKeyActor(request)` (Bearer + SHA-256 + rate limit 60/min por IP), `getRequestActor(request)` (API key ou sessao).
-  - `AuthUser`: `{id, email, fullName, role, disabled, tokenVersion, onboarded, requiresApproval, externalRef}`.
+  - `AuthUser`: `{id, email, fullName, role, disabled, tokenVersion, onboarded, requiresApproval, externalRef, emailVerifiedAt, sessionId?}`.
   - Os helpers so funcionam com `DATA_BACKEND=local`; com `supabase` lancam `NotImplementedError` (usar o cliente Supabase existente ate a migracao).
 - **Cookie**: `auth()` em Server Components/Route Handlers; `useSession()` no cliente (adicionar `<SessionProvider>` no layout se necessario) ou `signIn("credentials", {email, password, redirect: false, callbackUrl})`.
 - **Erros de login**: `CredentialsSignin` com `code=credentials` (credenciais invalidas) ou `code=rate_limited` (limite excedido). O URL de erro e' `/auth/login?error=CredentialsSignin&code=...`.
 - **Rate limit** (em memoria, por processo; instancia unica): login 10/5min por IP+email e 50/5min por IP; reset 5/15min por email e 20/15min por IP; set/reset password 10/10min por IP; registo 10/30min por IP. Em multi-instancia usar Redis/proxy. `clearAuthRateLimits()` para testes. `RateLimitError` tem `retryAfterSeconds` (header `Retry-After`).
-- **Politica de password**: 8 a 128 caracteres (`MIN_PASSWORD_LENGTH=8`; o legado aceitava 6). `validatePasswordPolicy` lanca `PasswordPolicyError`; usar `toBackendError`/`toHttpError` para mapear.
+- **Politica de password (v10.7)**: 10 a 128 caracteres (`MIN_PASSWORD_LENGTH=10`) e pelo menos 3 de 4 tipos (minúsculas, maiúsculas, números, símbolos); módulo puro `src/lib/password-policy.ts`. `validatePasswordPolicy` lanca `PasswordPolicyError`; usar `toBackendError`/`toHttpError` para mapear. Aplicada em `createUser`, `adminSetPassword`, `consumeInviteToken`, `resetPasswordWithToken`, `changeOwnPassword`, `registerWithInvite`, `create-admin` e `seed`. Contas existentes não são invalidadas.
 - **Argon2id**: `memoryCost=19456` KiB, `timeCost=2`, `parallelism=1`, `outputLen=32`, `v=19`. O pacote nativo `@node-rs/argon2` esta em `experimental.serverComponentsExternalPackages` (`next.config.js`) para nao ser empacotado pelo webpack (Node 20 Alpine usa o binario musl prebuilt).
 - **`AuthService`** (`createAuthService(db, {config, enforceRateLimit})`, `getAuthService()`):
-  - `verifyCredentials({email, password, ip})`: normaliza email, rate limit, dummy verify para emails inexistentes, bloqueia `disabled`, atualiza `last_login_at`.
-  - `validateSession({userId, tokenVersion})`, `getAuthUserById(userId)`.
+  - `verifyCredentials({email, password, ip, userAgent})`: normaliza email, rate limit, dummy verify para emails inexistentes, bloqueia `disabled`, atualiza `last_login_at`, cria `user_sessions` e audita `auth.login.success`/`failed`.
+  - `validateSession({userId, tokenVersion, sessionId?, tokenJti?, tokenExpiresAt?, ...})`: revalida utilizador, `token_version` e sessão (revogada/inexistente/expirada -> null); adota JWTs legados sem `sid` com id determinístico; atualiza `last_seen`. `getAuthUserById(userId)`.
+  - `listSessions(actor, userId)`, `revokeSession(actor, userId, sessionId)`, `revokeAllUserSessions(actor, userId)` (revoga linhas + `token_version+1`), `endSession({userId, sessionId?, tokenJti?, ...})` (logout).
+  - `issueEmailVerification(actor, userId)` (admin/RH ou o próprio), `verifyEmailWithToken({token, ip})`; `consumeInviteToken` e `resetPasswordWithToken` marcam `email_verified_at`.
   - `provisionInvite(actor, {email, full_name, role?, requires_approval?, project_ids?})`: cria/atualiza utilizador nao ativado (password temporaria aleatoria), emite `invite_tokens`, revoga tokens ativos anteriores, atribui obras aprovadas. Devolve `{user, profile, token, expires_at}` (token em claro so aqui). Actor: hr/admin ou API key admin.
   - `resendInvite(actor, userId)`: se `onboarded=false`; revoga tokens ativos e emite novo; devolve `{token, expires_at, user, profile}`.
-  - `consumeInviteToken({token, password, ip})`: valida hash/validade/uso unico, define password, `token_version+1`, `onboarded=true`, revoga outros tokens do email.
+  - `consumeInviteToken({token, password, ip})`: valida hash/validade/uso unico, define password, `token_version+1`, `onboarded=true`, marca email verificado, revoga outros tokens do email.
   - `registerWithInvite({code, full_name, email, password, ip})`: valida convite BD (role/requires_approval/project_ids) ou `INVITE_CODE`; cria utilizador+profile, consome convite atomicamente, atribui obras; email duplicado -> Conflict. Sem `INVITE_CODE` e sem convite -> `RegistrationDisabledError` (403); codigo errado -> `InviteInvalidError` (400, codigos `INVITE_EXPIRED`/`INVITE_USED`/`INVITE_INVALID`).
   - `requestPasswordReset({email, ip})`: resposta generica `{requested:true}`; se o utilizador existir devolve tambem `token` e `user` (para o chamador enviar email; nunca expor `token` na resposta HTTP). Tokens anteriores sao invalidados; TTL 1 hora.
-  - `resetPasswordWithToken({token, password, ip})`: uso unico, expiracao, `token_version+1`, revoga outros tokens.
+  - `resetPasswordWithToken({token, password, ip})`: uso unico, expiracao, `token_version+1`, marca email verificado, revoga outros tokens.
   - `changeOwnPassword({userId, currentPassword, newPassword})`: exige password atual; `token_version+1`.
   - `revokeAllSessions(userId)`.
 - **Rotas a criar no app-refactor** (finas, sem logica de negocio):

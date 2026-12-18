@@ -11,7 +11,10 @@ import type {
   EmailAutomationRunMode,
   EmailAutomationRunStatus,
   EmailAutomationScheduleSource,
+  EmailDeliveryStatus,
+  EmailDeliveryType,
   EmailLogType,
+  InviteStatus,
   SheetStatus,
   ShiftKey,
   UserRole,
@@ -30,6 +33,10 @@ export interface ProfileDTO {
   external_ref: string | null;
   onboarded: boolean | null;
   requires_approval: boolean;
+  /** Email confirmado (`users.email_verified_at`); preenchido quando disponível. */
+  email_verified_at?: Date | null;
+  /** Último login bem-sucedido (`users.last_login_at`); preenchido quando disponível. */
+  last_login_at?: Date | null;
   /** Estado da conta (`users.disabled`). Preenchido quando o backend o consegue obter. */
   disabled?: boolean;
   created_at: Date | null;
@@ -45,6 +52,96 @@ export interface UserDTO {
   last_login_at: Date | null;
   created_at: Date;
   updated_at: Date;
+}
+
+/** Estado derivado do convite de uma conta (sem expor hashes/tokens). */
+export interface InviteStateDTO {
+  email: string;
+  last_invite_at: Date | null;
+  status: InviteStatus;
+}
+
+/** Sessão de login registada em `user_sessions` (sem token JWT). */
+export interface UserSessionDTO {
+  id: string;
+  user_id: string;
+  created_at: Date;
+  last_seen: Date;
+  expires_at: Date;
+  ip: string | null;
+  user_agent: string | null;
+  revoked_at: Date | null;
+  status: "active" | "revoked" | "expired";
+}
+
+/** Registo de auditoria (leitura apenas). */
+export interface AuditLogDTO {
+  id: string;
+  actor_type: string;
+  actor_id: string | null;
+  actor_email: string | null;
+  actor_role: string | null;
+  actor_label: string | null;
+  action: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  details: Record<string, unknown> | null;
+  ip: string | null;
+  user_agent: string | null;
+  created_at: Date;
+}
+
+export interface ListAuditLogFilter {
+  action?: string;
+  actor?: string;
+  entityType?: string;
+  entityId?: string;
+  from?: Date | string | null;
+  to?: Date | string | null;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface AuditLogPage {
+  entries: AuditLogDTO[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+/** Registo operacional de email (sem tokens/links/segredos). */
+export interface EmailLogDTO {
+  id: string;
+  type: EmailDeliveryType;
+  recipient: string;
+  subject: string;
+  status: EmailDeliveryStatus;
+  error: string | null;
+  provider: string;
+  message_id: string | null;
+  actor_type: string | null;
+  actor_id: string | null;
+  actor_email: string | null;
+  actor_role: string | null;
+  context: Record<string, unknown> | null;
+  created_at: Date;
+}
+
+export interface ListEmailLogFilter {
+  type?: string;
+  status?: string;
+  recipient?: string;
+  from?: Date | string | null;
+  to?: Date | string | null;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface EmailLogPage {
+  entries: EmailLogDTO[];
+  total: number;
+  page: number;
+  pageSize: number;
 }
 
 export interface ClientDTO {
@@ -427,6 +524,8 @@ export interface Backend {
   deleteUser(actor: Actor, id: string): Promise<void>;
   setUserDisabled(actor: Actor, id: string, disabled: boolean): Promise<UserDTO>;
   adminSetPassword(actor: Actor, id: string, newPassword: string): Promise<void>;
+  /** Estados de convite derivados (último token por email); sem hashes. */
+  listInviteStates(actor: Actor, emails?: string[]): Promise<InviteStateDTO[]>;
 
   // Clientes
   listClients(actor: Actor, options?: { include_project_count?: boolean }): Promise<ClientDTO[]>;
@@ -527,6 +626,10 @@ export interface Backend {
     actor: Actor,
     input: EmailAutomationSettingsInput
   ): Promise<EmailAutomationSettingsDTO>;
+
+  // Auditoria e registo de emails (leitura apenas; admin/RH)
+  listAuditLog(actor: Actor, filter?: ListAuditLogFilter): Promise<AuditLogPage>;
+  listEmailLog(actor: Actor, filter?: ListEmailLogFilter): Promise<EmailLogPage>;
 
   // Metadados de rubricas (storage local)
   listRubricas(actor: Actor, filter?: ListRubricasFilter): Promise<RubricaDTO[]>;

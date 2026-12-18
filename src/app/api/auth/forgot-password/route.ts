@@ -36,6 +36,9 @@ export async function POST(request: Request) {
           to: result.user.email,
           fullName: result.user.fullName,
           token: result.token,
+        }, {
+          actor: null,
+          context: { source: "forgot-password", kind: "password_reset", user_id: result.user.id },
         });
       } catch (error) {
         // Falha de envio não muda a resposta genérica; nunca expor o token.

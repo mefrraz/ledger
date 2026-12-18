@@ -19,6 +19,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   text,
@@ -57,6 +58,8 @@ export const users = pgTable("users", {
   /** Incrementado para invalidar todas as sessões JWT (password/role/disable). */
   tokenVersion: integer("token_version").notNull().default(0),
   lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+  /** Data em que o email atual foi confirmado; null = não verificado. */
+  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -101,6 +104,121 @@ export const passwordResetTokens = pgTable(
   (t) => [
     index("idx_password_reset_tokens_user").on(t.userId),
     index("idx_password_reset_tokens_expires").on(t.expiresAt),
+  ]
+);
+
+// ── Sessões de login (JWT rastreado; revogação individual/total) ─────────────
+
+/**
+ * Cada login bem-sucedido cria uma linha. O JWT guarda o `id` da sessão
+ * (`sid`) e o callback `jwt` revalida em cada acesso: sessão inexistente,
+ * revogada ou expirada deixa de autenticar. `users.token_version` continua a
+ * invalidar todas as sessões em bloco (password/email/role/disable).
+ */
+export const userSessions = pgTable(
+  "user_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeen: timestamp("last_seen", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    ip: text("ip"),
+    userAgent: text("user_agent"),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("idx_user_sessions_user").on(t.userId),
+    index("idx_user_sessions_expires").on(t.expiresAt),
+    index("idx_user_sessions_user_active").on(t.userId, t.revokedAt),
+  ]
+);
+
+/** Tokens de verificação de email (hash SHA-256, uso único, expiração). */
+export const emailVerificationTokens = pgTable(
+  "email_verification_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Email que o token confirma; se o email mudar, o token deixa de valer. */
+    email: text("email").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_email_verification_tokens_user").on(t.userId),
+    index("idx_email_verification_tokens_expires").on(t.expiresAt),
+  ]
+);
+
+// ── Auditoria (leitura apenas no admin; retenção documentada) ───────────────
+
+/**
+ * Registo de auditoria imutável na aplicação. `actor_id` não tem FK para
+ * preservar o histórico mesmo quando a conta é eliminada; `details` é JSON
+ * limitado e sanitizado (nunca guarda passwords/tokens).
+ */
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    actorType: text("actor_type").notNull().default("system"),
+    actorId: uuid("actor_id"),
+    actorEmail: text("actor_email"),
+    actorRole: text("actor_role"),
+    actorLabel: text("actor_label"),
+    action: text("action").notNull(),
+    entityType: text("entity_type"),
+    entityId: text("entity_id"),
+    details: jsonb("details").$type<Record<string, unknown> | null>(),
+    ip: text("ip"),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_audit_log_created").on(t.createdAt),
+    index("idx_audit_log_action").on(t.action),
+    index("idx_audit_log_actor").on(t.actorId),
+    index("idx_audit_log_entity").on(t.entityType, t.entityId),
+  ]
+);
+
+// ── Registo de emails enviados/tentados ─────────────────────────────────────
+
+/**
+ * Registo operacional de emails (convites, resets, verificação, cron, etc.).
+ * Nunca guarda tokens, links completos nem segredos: `error` é sanitizado.
+ */
+export const emailLog = pgTable(
+  "email_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    type: text("type").notNull(),
+    recipient: text("recipient").notNull(),
+    subject: text("subject").notNull(),
+    status: text("status").notNull(),
+    error: text("error"),
+    provider: text("provider").notNull(),
+    messageId: text("message_id"),
+    actorType: text("actor_type"),
+    actorId: uuid("actor_id"),
+    actorEmail: text("actor_email"),
+    actorRole: text("actor_role"),
+    context: jsonb("context").$type<Record<string, unknown> | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("email_log_status_check", sql`${t.status} IN ('sent', 'failed', 'skipped')`),
+    index("idx_email_log_created").on(t.createdAt),
+    index("idx_email_log_status").on(t.status),
+    index("idx_email_log_type").on(t.type),
+    index("idx_email_log_recipient").on(t.recipient),
   ]
 );
 
@@ -392,6 +510,10 @@ export type NewUserRow = typeof users.$inferInsert;
 export type ProfileRow = typeof profiles.$inferSelect;
 export type NewProfileRow = typeof profiles.$inferInsert;
 export type PasswordResetTokenRow = typeof passwordResetTokens.$inferSelect;
+export type UserSessionRow = typeof userSessions.$inferSelect;
+export type EmailVerificationTokenRow = typeof emailVerificationTokens.$inferSelect;
+export type AuditLogRow = typeof auditLog.$inferSelect;
+export type EmailLogRow = typeof emailLog.$inferSelect;
 export type ClientRow = typeof clients.$inferSelect;
 export type ProjectRow = typeof projects.$inferSelect;
 export type WorkSheetRow = typeof workSheets.$inferSelect;

@@ -1,4 +1,5 @@
 import { format, startOfWeek } from "date-fns";
+import Link from "next/link";
 import EmailClient from "./EmailClient";
 import { isLocalMode } from "@/lib/config";
 import { actorFromAuthUser, requireAdminPage } from "@/lib/auth/guards";
@@ -53,5 +54,12 @@ export default async function EmailsPage() {
     submittedWorkerIds = Array.from(new Set((weekSheets || []).map((s: any) => s.worker_id)));
   }
 
-  return <EmailClient workers={workers} obrasByWorker={obrasByWorker} submittedWorkerIds={submittedWorkerIds} />;
+  return (
+    <div className="space-y-3">
+      <div className="flex justify-end">
+        <Link href="/hr/emails/log" className="btn-secondary text-xs !py-1.5 !px-3">Registo de emails</Link>
+      </div>
+      <EmailClient workers={workers} obrasByWorker={obrasByWorker} submittedWorkerIds={submittedWorkerIds} />
+    </div>
+  );
 }

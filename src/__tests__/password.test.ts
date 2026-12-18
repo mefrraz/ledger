@@ -40,12 +40,16 @@ describe("password (Argon2id)", () => {
     await expect(verifyPassword("", "x")).resolves.toBe(false);
   });
 
-  it("aplica a política mínima (8..128)", () => {
+  it("aplica a política (10..128 e pelo menos 3 de 4 tipos)", () => {
     expect(() => validatePasswordPolicy("")).toThrow(PasswordPolicyError);
-    expect(() => validatePasswordPolicy("1234567")).toThrow(PasswordPolicyError);
-    expect(() => validatePasswordPolicy("12345678")).not.toThrow();
+    expect(() => validatePasswordPolicy("Curta123!")).toThrow(PasswordPolicyError);
+    expect(() => validatePasswordPolicy("1234567890")).toThrow(PasswordPolicyError);
+    expect(() => validatePasswordPolicy("abcdefghij")).toThrow(PasswordPolicyError);
+    expect(() => validatePasswordPolicy("Abcdefghij")).toThrow(PasswordPolicyError);
+    expect(() => validatePasswordPolicy("Abcdefghi1")).not.toThrow();
+    expect(() => validatePasswordPolicy("PasswordSegura123!")).not.toThrow();
     expect(() => validatePasswordPolicy("x".repeat(MAX_PASSWORD_LENGTH + 1))).toThrow(PasswordPolicyError);
-    expect(MIN_PASSWORD_LENGTH).toBe(8);
+    expect(MIN_PASSWORD_LENGTH).toBe(10);
     expect(isPasswordHash("$2b$10$abc")).toBe(false);
   });
 

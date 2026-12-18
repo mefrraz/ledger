@@ -8,6 +8,8 @@ import { toHttpError } from "@/lib/backend/http";
 import { isAdminRole } from "@/lib/backend/authz";
 import { ForbiddenError, ValidationError } from "@/lib/backend/errors";
 import { createClient as createServerClient } from "@/lib/supabase/server";
+import { getEmployeeAdminService } from "@/lib/employees-admin";
+import { passwordPolicyError } from "@/lib/password-policy";
 
 export async function POST(request: Request) {
   if (isLocalMode()) return localUpdateUser(request);
@@ -30,6 +32,10 @@ export async function POST(request: Request) {
     }
 
     const hasEmail = email && typeof email === "string" && email.includes("@");
+    if (typeof password === "string" && password.length > 0) {
+      const policyError = passwordPolicyError(password);
+      if (policyError) return NextResponse.json({ error: policyError }, { status: 400 });
+    }
     const hasPassword = password && typeof password === "string" && password.length >= 6;
     if (!hasEmail && !hasPassword) {
       return NextResponse.json({ success: true, skipped: true });
@@ -84,9 +90,21 @@ async function localUpdateUser(request: Request): Promise<NextResponse> {
     }
 
     const backend = getBackend();
+    let verification: { sent: boolean; url: string | null; error?: string } | undefined;
+    let previousEmail: string | null = null;
     if (email) {
       if (userId !== user.id && !isAdminRole(user.role)) throw new ForbiddenError("Apenas administradores podem mudar emails.");
+      const before = await backend.getProfile(actor, userId);
+      previousEmail = (before.email ?? "").trim().toLowerCase();
       await backend.updateProfile(actor, userId, { email });
+      if (previousEmail !== email.trim().toLowerCase()) {
+        try {
+          const delivery = await getEmployeeAdminService().sendEmailVerification(actor, userId);
+          verification = { sent: delivery.sent, url: delivery.url, ...(delivery.error ? { error: delivery.error } : {}) };
+        } catch (error) {
+          verification = { sent: false, url: null, error: toHttpError(error).body.error };
+        }
+      }
     }
     if (password) {
       if (isAdminRole(user.role)) {
@@ -98,7 +116,7 @@ async function localUpdateUser(request: Request): Promise<NextResponse> {
         throw new ForbiddenError("Apenas administradores.");
       }
     }
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, ...(verification ? { verification } : {}) });
   } catch (error) {
     const { status, body, headers } = toHttpError(error);
     return NextResponse.json(body, { status, headers });

@@ -134,6 +134,27 @@ export function passwordResetEmail(
   return { subject, html, text };
 }
 
+export function emailVerificationEmail(
+  config: AppConfig,
+  input: { fullName: string; link: string; expiresInHours?: number }
+): RenderedEmail {
+  const appName = config.branding.appName;
+  const hours = input.expiresInHours ?? 24;
+  const link = escapeHtml(input.link);
+  const subject = `${appName} - Confirme o seu email`;
+  const html = renderLayout(config, {
+    title: "Confirme o seu email",
+    bodyHtml: `${paragraph(
+      `Olá ${escapeHtml(input.fullName)},<br><br>Recebemos um pedido para confirmar este endereço de email na plataforma ${escapeHtml(appName)}. Se não foi você, ignore este email.`
+    )}
+    ${buttonHtml(config, input.link, "Confirmar email")}
+    ${paragraph(`Ou copie este link:<br><a href="${link}" style="color:${escapeHtml(config.branding.emailAccent)}">${link}</a>`)}`,
+    footerHtml: `Este link expira em ${hours} horas e só pode ser usado uma vez.`,
+  });
+  const text = `Olá ${input.fullName},\n\nConfirme o seu email em ${appName}:\n${input.link}\n\nEste link expira em ${hours} horas e só pode ser usado uma vez.`;
+  return { subject, html, text };
+}
+
 // ── Notificações (admin/RH) ─────────────────────────────────────────────────
 
 export function notificationEmail(

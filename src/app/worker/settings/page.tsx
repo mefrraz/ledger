@@ -57,6 +57,8 @@ export default async function WorkerSettingsPage() {
     <WorkerSettingsClient
       userId={userId}
       profile={profile}
+      email={profile?.email || ""}
+      localMode={isLocalMode()}
       totalMins={totalMins}
       sheetsCount={sheetsCount}
       projects={uniqueProjects as any[]}

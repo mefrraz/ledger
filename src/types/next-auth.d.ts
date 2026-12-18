@@ -12,6 +12,7 @@ declare module "next-auth" {
   interface User {
     role?: UserRole;
     tokenVersion?: number;
+    sessionId?: string;
   }
 }
 
@@ -26,5 +27,6 @@ declare module "@auth/core/types" {
   interface User {
     role?: UserRole;
     tokenVersion?: number;
+    sessionId?: string;
   }
 }

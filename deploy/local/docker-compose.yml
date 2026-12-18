@@ -84,6 +84,7 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
+      EMAIL_REPLY_TO: ${EMAIL_REPLY_TO:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_DIGEST: ${ADMIN_DIGEST:-1}
       CRON_SECRET: ${CRON_SECRET:-}

@@ -6,6 +6,7 @@ import { getAuthService } from "@/lib/auth/service";
 import { getClientIp } from "@/lib/auth/config";
 import { toHttpError } from "@/lib/backend/http";
 import { ValidationError } from "@/lib/backend/errors";
+import { passwordPolicyError } from "@/lib/password-policy";
 
 export async function POST(request: Request) {
   if (isLocalMode()) return localSetPassword(request);
@@ -21,7 +22,8 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { token, password } = body;
     if (!token || !password) return NextResponse.json({ error: "Token e password são obrigatórios." }, { status: 400 });
-    if (password.length < 6) return NextResponse.json({ error: "Password deve ter pelo menos 6 caracteres." }, { status: 400 });
+    const policyError = passwordPolicyError(password);
+    if (policyError) return NextResponse.json({ error: policyError }, { status: 400 });
 
     const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
     const { data: invite, error: inviteError } = await supabase

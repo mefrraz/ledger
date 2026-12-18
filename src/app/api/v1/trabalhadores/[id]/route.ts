@@ -89,9 +89,9 @@ export async function PATCH(request: Request, { params }: { params: { id: string
     try {
       const actor = await authenticateApiV1(request, { admin: true });
       const body = await readJsonObject(request);
-      const { employee } = await getEmployeeAdminService().update(actor, params.id, body);
+      const { employee, verification } = await getEmployeeAdminService().update(actor, params.id, body);
       return NextResponse.json(
-        { ok: true, trabalhador: employee },
+        { ok: true, trabalhador: employee, ...(verification ? { verification } : {}) },
         { headers: NO_STORE_HEADERS }
       );
     } catch (error) {

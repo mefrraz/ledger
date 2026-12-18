@@ -25,6 +25,7 @@ import type {
 import { requireAdmin } from "../authz";
 import type { Actor } from "../authz";
 import { ValidationError } from "../errors";
+import { recordAudit } from "@/lib/audit";
 import type {
   EmailAutomationSettingsDTO,
   EmailAutomationSettingsInput,
@@ -141,6 +142,7 @@ export async function updateEmailAutomationSettings(
 
   const now = options.now ?? new Date();
   const updatedBy = actor.kind === "user" ? actor.userId : null;
+  const beforeRow = await readRow(db);
   const [row] = await db
     .insert(emailAutomationSettings)
     .values({
@@ -160,6 +162,20 @@ export async function updateEmailAutomationSettings(
       },
     })
     .returning();
+
+  await recordAudit(db, {
+    actor,
+    action: "settings.email_automation.update",
+    entityType: "email_automation_settings",
+    entityId: String(SETTINGS_ID),
+    details: {
+      before: beforeRow
+        ? { enabled: beforeRow.enabled, cron_schedule: beforeRow.cronSchedule }
+        : { enabled: null, cron_schedule: null },
+      after: { enabled: row.enabled, cron_schedule: row.cronSchedule },
+      timezone: config.timezone,
+    },
+  });
 
   return toDTO({
     enabled: row.enabled,

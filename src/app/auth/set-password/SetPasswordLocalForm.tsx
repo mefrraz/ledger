@@ -7,8 +7,11 @@ import Image from "next/image";
 import Link from "next/link";
 import toast from "react-hot-toast";
 import { brand } from "@/lib/brand";
-
-const MIN_PASSWORD = 8;
+import {
+  MIN_PASSWORD_LENGTH,
+  PASSWORD_POLICY_HINT,
+  passwordPolicyError,
+} from "@/lib/password-policy";
 
 function SetPasswordForm() {
   const [password, setPassword] = useState("");
@@ -23,7 +26,8 @@ function SetPasswordForm() {
     e.preventDefault();
     setError("");
     if (!token) { setError("Link inválido ou expirado."); return; }
-    if (password.length < MIN_PASSWORD) { setError(`A password deve ter pelo menos ${MIN_PASSWORD} caracteres.`); return; }
+    const policyError = passwordPolicyError(password);
+    if (policyError) { setError(policyError); return; }
     if (password !== confirm) { setError("As palavras-passe não coincidem."); return; }
     setLoading(true);
 
@@ -74,11 +78,12 @@ function SetPasswordForm() {
       <p className="text-sm text-brand-soft text-center">Defina a sua palavra-passe para aceder à plataforma.</p>
       <div>
         <label htmlFor="password" className="label-field">Palavra-passe</label>
-        <input id="password" type="password" required autoComplete="new-password" minLength={MIN_PASSWORD} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder={`Mínimo ${MIN_PASSWORD} caracteres`} />
+        <input id="password" type="password" required autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder={`Mínimo ${MIN_PASSWORD_LENGTH} caracteres`} />
+        <p className="text-xs text-brand-muted mt-1">{PASSWORD_POLICY_HINT}</p>
       </div>
       <div>
         <label htmlFor="confirm" className="label-field">Confirmar palavra-passe</label>
-        <input id="confirm" type="password" required autoComplete="new-password" minLength={MIN_PASSWORD} value={confirm} onChange={(e) => setConfirm(e.target.value)} className="input-field" placeholder="Repita a palavra-passe" />
+        <input id="confirm" type="password" required autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} value={confirm} onChange={(e) => setConfirm(e.target.value)} className="input-field" placeholder="Repita a palavra-passe" />
       </div>
       {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
       <button type="submit" disabled={loading} className="btn-primary w-full">

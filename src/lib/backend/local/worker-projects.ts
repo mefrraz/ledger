@@ -11,6 +11,7 @@ import type {
   WorkerProjectDTO,
 } from "../types";
 import { requireUuid } from "../validation";
+import { recordAudit } from "@/lib/audit";
 import type { DbExecutor } from "./executor";
 import { toProjectSummary, toWorkerProjectDTO } from "./mappers";
 
@@ -126,6 +127,13 @@ export async function assignWorkerProject(
       .set({ status })
       .where(and(eq(workerProjects.workerId, workerId), eq(workerProjects.projectId, projectId)))
       .returning();
+    await recordAudit(db, {
+      actor,
+      action: "project.assignment.status",
+      entityType: "worker_project",
+      entityId: `${workerId}:${projectId}`,
+      details: { worker_id: workerId, project_id: projectId, before: existing[0].status, after: status },
+    });
     return toWorkerProjectDTO(updated);
   }
 
@@ -133,6 +141,13 @@ export async function assignWorkerProject(
     .insert(workerProjects)
     .values({ workerId, projectId, status })
     .returning();
+  await recordAudit(db, {
+    actor,
+    action: "project.assign",
+    entityType: "worker_project",
+    entityId: `${workerId}:${projectId}`,
+    details: { worker_id: workerId, project_id: projectId, status },
+  });
   return toWorkerProjectDTO(inserted);
 }
 
@@ -147,12 +162,24 @@ export async function setWorkerProjectStatus(
   const w = requireUuid(workerId, "worker_id");
   const p = requireUuid(projectId, "project_id");
   if (status !== "pending" && status !== "approved") throw new ValidationError("Estado de atribuição inválido.");
+  const beforeRows = await db
+    .select({ status: workerProjects.status })
+    .from(workerProjects)
+    .where(and(eq(workerProjects.workerId, w), eq(workerProjects.projectId, p)))
+    .limit(1);
   const [updated] = await db
     .update(workerProjects)
     .set({ status })
     .where(and(eq(workerProjects.workerId, w), eq(workerProjects.projectId, p)))
     .returning();
   if (!updated) throw new NotFoundError("Atribuição não encontrada.");
+  await recordAudit(db, {
+    actor,
+    action: "project.assignment.status",
+    entityType: "worker_project",
+    entityId: `${w}:${p}`,
+    details: { worker_id: w, project_id: p, before: beforeRows[0]?.status ?? null, after: status },
+  });
   return toWorkerProjectDTO(updated, { project: await loadProjectSummary(db, p) });
 }
 
@@ -183,6 +210,13 @@ export async function removeWorkerProject(
   await db
     .delete(workerProjects)
     .where(and(eq(workerProjects.workerId, w), eq(workerProjects.projectId, p)));
+  await recordAudit(db, {
+    actor,
+    action: "project.unassign",
+    entityType: "worker_project",
+    entityId: `${w}:${p}`,
+    details: { worker_id: w, project_id: p, previous_status: existing[0].status },
+  });
 }
 
 /**
@@ -221,17 +255,20 @@ export async function setWorkerProjects(
     }
   }
 
+  let auditDiff: { added: string[]; removed: string[] } = { added: [], removed: [] };
   const finalAssignments = await db.transaction(async (tx) => {
     const existing = await tx.select().from(workerProjects).where(eq(workerProjects.workerId, w));
     const existingIds = new Set(existing.map((r) => r.projectId));
     const wantedSet = new Set(wanted);
     const toRemove = existing.filter((r) => !wantedSet.has(r.projectId)).map((r) => r.projectId);
+    auditDiff = { added: [], removed: toRemove };
     if (toRemove.length > 0) {
       await tx
         .delete(workerProjects)
         .where(and(eq(workerProjects.workerId, w), inArray(workerProjects.projectId, toRemove)));
     }
     const toAdd = wanted.filter((id) => !existingIds.has(id));
+    auditDiff.added = toAdd;
     if (toAdd.length > 0) {
       await tx
         .insert(workerProjects)
@@ -240,6 +277,16 @@ export async function setWorkerProjects(
     }
     return tx.select().from(workerProjects).where(eq(workerProjects.workerId, w));
   });
+
+  if (auditDiff.added.length > 0 || auditDiff.removed.length > 0) {
+    await recordAudit(db, {
+      actor,
+      action: "project.set",
+      entityType: "user",
+      entityId: w,
+      details: { worker_id: w, added: auditDiff.added, removed: auditDiff.removed },
+    });
+  }
 
   if (finalAssignments.length === 0) return [];
   const projectRows = await db

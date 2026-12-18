@@ -64,6 +64,43 @@ describe("email: templates e serviço", () => {
     expect(msg.html).toContain("60 minutos");
   });
 
+  it("verificação de email usa link /auth/verify-email e validade de 24 horas", async () => {
+    const { transport, service } = setup();
+    const result = await service.sendEmailVerification({
+      to: "verificar@example.com",
+      fullName: "Ana <b>",
+      token: "tok/verify+1",
+    });
+    expect(result.sent).toBe(true);
+    const msg = transport.messages[0];
+    expect(msg.subject).toContain("Confirme o seu email");
+    expect(msg.html).toContain("https://app.example.com/auth/verify-email?token=tok%2Fverify%2B1");
+    expect(msg.html).toContain("24 horas");
+    expect(msg.html).toContain("Ana &lt;b&gt;");
+    expect(msg.text).toContain("24 horas");
+  });
+
+  it("aplica EMAIL_REPLY_TO por omissão e permite sobreposição explícita", async () => {
+    const replyConfig = parseConfig({
+      DATA_BACKEND: "supabase",
+      APP_URL: "https://app.example.com",
+      EMAIL_FROM: "Ledger <no-reply@example.com>",
+      EMAIL_TRANSPORT: "json",
+      EMAIL_REPLY_TO: "rh@eqx.pt",
+    });
+    const transport = createJsonTransport({ log: false });
+    const service = createEmailService(replyConfig, transport);
+    await service.sendInvite({ to: "u@example.com", fullName: "U", token: "t" });
+    await service.send({
+      to: "u@example.com",
+      subject: "Outro",
+      html: "<p>x</p>",
+      replyTo: "outro@example.com",
+    });
+    expect(transport.messages[0].replyTo).toBe("rh@eqx.pt");
+    expect(transport.messages[1].replyTo).toBe("outro@example.com");
+  });
+
   it("digest de notificações agrupa e escapa mensagens", async () => {
     const { transport, service } = setup();
     await service.sendNotificationDigest({

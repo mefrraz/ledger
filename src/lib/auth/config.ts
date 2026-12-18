@@ -8,6 +8,7 @@ import { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import type { UserRole } from "@/lib/types";
 import { RateLimitError } from "@/lib/backend/errors";
+import { recordAudit } from "@/lib/audit";
 import { getAuthService } from "./service";
 import { secureCookiesFromEnv } from "./cookies";
 
@@ -21,6 +22,8 @@ const SIGN_IN_PAGE = "/auth/login";
 type AuthJwtFields = {
   role?: UserRole;
   tv?: number;
+  /** `user_sessions.id` (sessão rastreada). Ausente em JWTs anteriores à v10.7. */
+  sid?: string;
 };
 
 /** IP do cliente a partir dos headers (atrás de proxy: x-forwarded-for). */
@@ -57,9 +60,10 @@ export const authConfig: NextAuthConfig = {
 
         const headers = request instanceof Request ? request.headers : undefined;
         const ip = headers ? getClientIp(headers) : "unknown";
+        const userAgent = headers?.get("user-agent") ?? "unknown";
 
         try {
-          const user = await getAuthService().verifyCredentials({ email, password, ip });
+          const user = await getAuthService().verifyCredentials({ email, password, ip, userAgent });
           if (!user) return null;
           // Variável evita excess-property check no tipo User.
           const authUser = {
@@ -68,10 +72,22 @@ export const authConfig: NextAuthConfig = {
             name: user.fullName,
             role: user.role,
             tokenVersion: user.tokenVersion,
+            sessionId: user.sessionId ?? undefined,
           };
           return authUser;
         } catch (error) {
-          if (error instanceof RateLimitError) throw new RateLimitedSigninError();
+          if (error instanceof RateLimitError) {
+            await recordAudit(undefined, {
+              actor: null,
+              anonymousEmail: email,
+              action: "auth.login.failed",
+              entityType: "user",
+              details: { reason: "rate_limited" },
+              ip,
+              userAgent,
+            });
+            throw new RateLimitedSigninError();
+          }
           console.error("[auth] erro ao autenticar:", error instanceof Error ? error.message : error);
           throw error;
         }
@@ -82,28 +98,38 @@ export const authConfig: NextAuthConfig = {
     async jwt({ token, user }) {
       const jwt = token as typeof token & AuthJwtFields;
       if (user) {
-        const u = user as typeof user & { role?: UserRole; tokenVersion?: number };
+        const u = user as typeof user & { role?: UserRole; tokenVersion?: number; sessionId?: string };
         if (!u.id) return null;
         jwt.sub = u.id;
         jwt.role = u.role ?? "worker";
         jwt.tv = u.tokenVersion ?? 0;
+        if (u.sessionId) jwt.sid = u.sessionId;
         jwt.name = u.name ?? null;
         jwt.email = u.email ?? null;
         return jwt;
       }
 
-      // Acesso subsequente: revalida na BD (disabled, role atual e token_version).
+      // Acesso subsequente: revalida na BD (disabled, role atual, token_version
+      // e sessão em `user_sessions`). JWTs legados sem `sid` são adotados.
       if (!jwt.sub || typeof jwt.tv !== "number") return null;
       try {
+        const raw = jwt as typeof jwt & { jti?: string; iat?: number };
+        const tokenExpiresAt = typeof jwt.exp === "number" ? new Date(jwt.exp * 1000) : undefined;
+        const tokenIssuedAt = typeof raw.iat === "number" ? new Date(raw.iat * 1000) : undefined;
         const current = await getAuthService().validateSession({
           userId: jwt.sub,
           tokenVersion: jwt.tv,
+          sessionId: typeof jwt.sid === "string" ? jwt.sid : null,
+          tokenExpiresAt,
+          tokenJti: typeof raw.jti === "string" ? raw.jti : null,
+          tokenIssuedAt,
         });
         if (!current) return null;
         jwt.role = current.role;
         jwt.tv = current.tokenVersion;
         jwt.name = current.fullName;
         jwt.email = current.email;
+        if (current.sessionId) jwt.sid = current.sessionId;
         return jwt;
       } catch (error) {
         console.error("[auth] Falha ao validar sessão:", error instanceof Error ? error.message : error);
@@ -120,6 +146,27 @@ export const authConfig: NextAuthConfig = {
         if (jwt.email) session.user.email = jwt.email;
       }
       return session;
+    },
+  },
+  events: {
+    async signOut(message) {
+      // Logout: revoga a sessão atual (se o JWT a tiver) e audita.
+      try {
+        if ("token" in message && message.token) {
+          const token = message.token as { sub?: string; sid?: string; jti?: string; iat?: number; exp?: number };
+          if (token.sub) {
+            await getAuthService().endSession({
+              userId: token.sub,
+              sessionId: typeof token.sid === "string" ? token.sid : null,
+              tokenJti: typeof token.jti === "string" ? token.jti : null,
+              tokenIssuedAt: typeof token.iat === "number" ? new Date(token.iat * 1000) : undefined,
+              tokenExpiresAt: typeof token.exp === "number" ? new Date(token.exp * 1000) : undefined,
+            });
+          }
+        }
+      } catch (error) {
+        console.error("[auth] falha no logout:", error instanceof Error ? error.message : error);
+      }
     },
   },
 };

@@ -114,6 +114,42 @@ describe("config", () => {
     }
   });
 
+  it("EMAIL_REPLY_TO é validado e não altera o From (Gmail mantém From; SMTP pode usar rh@eqx.pt)", () => {
+    const gmail = parseConfig({
+      DATA_BACKEND: "supabase",
+      EMAIL_TRANSPORT: "gmail",
+      GMAIL_USER: "recursoshumanoseqx@gmail.com",
+      GMAIL_APP_PASSWORD: "app-password",
+      EMAIL_FROM: "EQX Folha de Servico <recursoshumanoseqx@gmail.com>",
+      EMAIL_REPLY_TO: "rh@eqx.pt",
+    });
+    expect(gmail.email.from).toBe("EQX Folha de Servico <recursoshumanoseqx@gmail.com>");
+    expect(gmail.email.replyTo).toBe("rh@eqx.pt");
+
+    const smtpEqx = parseConfig({
+      DATA_BACKEND: "supabase",
+      EMAIL_TRANSPORT: "smtp",
+      SMTP_HOST: "mail.eqx.pt",
+      SMTP_USER: "rh@eqx.pt",
+      SMTP_PASS: "segredo",
+      EMAIL_FROM: "EQX RH <rh@eqx.pt>",
+      EMAIL_REPLY_TO: "EQX RH <rh@eqx.pt>",
+    });
+    expect(smtpEqx.email.from).toBe("EQX RH <rh@eqx.pt>");
+    expect(smtpEqx.email.replyTo).toBe("EQX RH <rh@eqx.pt>");
+    expect(smtpEqx.email.smtp.host).toBe("mail.eqx.pt");
+
+    try {
+      parseConfig({ ...BASE_LOCAL, EMAIL_REPLY_TO: "nao-e-email" });
+      throw new Error("devia ter falhado");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      const paths = (error as ConfigError).issues.map((i) => i.path);
+      expect(paths).toContain("EMAIL_REPLY_TO");
+    }
+    expect(parseConfig(BASE_LOCAL).email.replyTo).toBeUndefined();
+  });
+
   it("parseia booleanos (ADMIN_DIGEST/SMTP_SECURE) e PORT", () => {
     const cfg = parseConfig({
       ...BASE_LOCAL,
