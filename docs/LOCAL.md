@@ -8,7 +8,7 @@ O que fica a correr:
 |---|---|---|---|
 | `db` | `postgres:16-alpine` | Base de dados PostgreSQL 16 | `deploy/local/data/postgres` |
 | `app` | imagem local `ledger-local` (Node 20) | Aplicação Next.js, API REST, MCP e healthcheck | `deploy/local/data/storage` |
-| `cron` | imagem local `ledger-local-cron` (Alpine) | Chamada diária a `/api/cron/notify-emails` | nenhum (efémero) |
+| `cron` | imagem local `ledger-local-cron` (Alpine) | Chamada a cada minuto a `/api/cron/notify-emails` (a agenda é decidida pela app) | nenhum (efémero) |
 
 ```
 Browser / API / cliente MCP
@@ -18,7 +18,7 @@ Browser / API / cliente MCP
         |  \
         |   +------> SMTP (notificacoes, convites, recuperacao de password)
         |
-   cron (rede interna) ---> http://app:3000/api/cron/notify-emails
+   cron (rede interna) ---> http://app:3000/api/cron/notify-emails (a cada minuto)
         |
    storage local (bind ./data/storage)
 ```
@@ -124,8 +124,8 @@ Edite `deploy/local/.env` e preencha, no mínimo:
 Notas:
 
 - Se ainda não tiver SMTP, coloque `EMAIL_TRANSPORT=none` para arrancar sem email. Com `EMAIL_TRANSPORT=smtp` (valor do exemplo), `SMTP_HOST` e `EMAIL_FROM` (ou `SMTP_USER`) são obrigatórios; caso contrário a app recusa arrancar com um erro de configuração explícito.
-- `TZ=Europe/Lisbon` define o fuso horário do cron e dos logs.
-- `CRON_SCHEDULE="0 9 * * *"` agenda o cron para as 09:00 diárias. Alterar para, por exemplo, `"0 8 * * 1-5"` para dias úteis às 08:00.
+- `TZ=Europe/Lisbon` define o fuso horário da agenda de emails automáticos, do cron e dos logs.
+- `CRON_SCHEDULE="0 9 * * *"` é o fallback da agenda enquanto não existir configuração guardada no admin. A agenda ativa (diária, dias úteis, mensal, etc.) e o ativar/desativar gerem-se em `/hr/settings`, no cartão **Emails automáticos**; alterar aí não exige reiniciar o cron. Alterar `CRON_SCHEDULE` no `.env` só tem efeito enquanto não houver configuração guardada na BD e exige recriar a app.
 - O `deploy/local/.env` está no `.gitignore`. Nunca o adicione ao Git.
 - **Alternativa:** se preferir guardar o ficheiro na raiz do repositório como `.env`, faça `cp deploy/local/.env.example .env` e use `--env-file .env` em todos os comandos `docker compose` (em vez de `--env-file deploy/local/.env`). O `.env` da raiz também está no `.gitignore`.
 
@@ -215,7 +215,7 @@ O seed local é genérico e não contém dados de pessoas reais. Não o execute 
 2. Inicie sessão com o administrador criado no passo 3.5.
 3. Confirme ou altere `INVITE_CODE` e partilhe-o apenas com quem deve registar-se.
 4. Crie clientes e obras no painel de RH.
-5. Envie um email de teste (ou faça `$COMPOSE exec cron /usr/local/bin/ledger-cron-run` para exercitar o cron) e confirme a receção.
+5. Envie um email de teste (use o botão **Executar agora** em `/hr/settings`, cartão **Emails automáticos**, ou `curl -H "Authorization: Bearer $CRON_SECRET" "http://localhost:3000/api/cron/notify-emails?force=1"`) e confirme a receção.
 6. Se aplicável, personalize a marca (ver secção 10) e faça rebuild.
 7. Agende o backup (ver secção 8).
 
@@ -280,8 +280,8 @@ O ficheiro de exemplo é `deploy/local/.env.example` (Compose) e `.env.local.exa
 | `ADMIN_EMAIL` | recomendada | nenhum | Destinatário das notificações de admin. |
 | `ADMIN_DIGEST` | não | `1` no Compose | `1` agrupa as notificações num único email por execução do cron. |
 | `CRON_SECRET` | sim | nenhum | Segredo do endpoint de cron; o sidecar envia `Authorization: Bearer $CRON_SECRET`. |
-| `CRON_SCHEDULE` | não | `0 9 * * *` | Agenda cron de 5 campos (minuto hora dia mês dia-semana), no fuso `TZ`. |
-| `CRON_TARGET` | não | `http://app:3000/api/cron/notify-emails` | Endpoint interno chamado pelo sidecar. |
+| `CRON_SCHEDULE` | não | `0 9 * * *` | Fallback da agenda cron de 5 campos (minuto hora dia mês dia-semana), no fuso `TZ`, enquanto não existir configuração guardada no admin. Validado no arranque. |
+| `CRON_TARGET` | não | `http://app:3000/api/cron/notify-emails` | Endpoint interno chamado pelo sidecar a cada minuto. |
 
 ### Convites e administração
 
@@ -416,29 +416,67 @@ O entrypoint (`deploy/local/entrypoint.sh`) valida `AUTH_SECRET` e `DATABASE_URL
 O serviço `cron` é uma imagem Alpine mínima com `crond` e `curl`. No arranque:
 
 1. valida `CRON_SECRET`;
-2. configura o fuso `TZ`;
-3. agenda `CRON_SCHEDULE` (por omissão `0 9 * * *`);
+2. configura o fuso `TZ` (por omissão `Europe/Lisbon`);
+3. agenda uma chamada a cada minuto (`* * * * *`);
 4. chama `GET http://app:3000/api/cron/notify-emails` com `Authorization: Bearer $CRON_SECRET`;
 5. escreve a saída nos logs do contentor (`docker compose logs -f cron`).
 
-Com `ADMIN_DIGEST=1`, as notificações pendentes são agrupadas num único email por execução. O endpoint exige `Authorization: Bearer $CRON_SECRET` no modo local; sem segredo, devolve 401/503.
+A aplicação decide se é hora de enviar. A cada chamada, o endpoint:
+
+1. autentica `CRON_SECRET` (sem segredo -> 503; segredo errado -> 401);
+2. lê as definições de `email_automation_settings` ou, se ainda não existir linha, o fallback `CRON_SCHEDULE` do ambiente (por omissão `0 9 * * *`) com os emails ativos;
+3. se `enabled=false`, responde `{ "skipped": true, "reason": "emails automáticos desativados" }` sem enviar;
+4. compara o minuto local (fuso `TZ`) com a agenda de 5 campos (suporta `*`, listas, intervalos e passos);
+5. se não for devido, responde skipped (`fora da agenda`);
+6. se for devido, faz um claim atómico do minuto local (`last_scheduled_slot`) e executa uma única vez; chamadas repetidas no mesmo minuto respondem `já executado neste minuto`;
+7. envia notificações por enviar, lembretes e resumos e grava `last_run_at`, `last_run_status` (`success`, `partial`, `error`, `skipped`), `last_run_detail` e `last_run_mode` (`scheduled` ou `manual`);
+8. se `EMAIL_TRANSPORT=none` (ou o transporte não estiver configurado), não envia: regista `skipped` e mantém a configuração guardada;
+9. em erro (ou com falhas parciais), regista `error`/`partial` e o minuto seguinte do cron tenta de novo (mesmo fora da agenda), até uma execução bem-sucedida.
+
+O sidecar não precisa de restart quando o admin altera a agenda ou ativa/desativa os emails: a decisão é sempre da aplicação.
+
+### Emails automáticos no admin
+
+Em `/hr/settings` (admin/RH) existe o cartão **Emails automáticos** com:
+
+- ativar/desativar os emails automáticos;
+- agenda cron de 5 campos (minuto hora dia do mês mês dia da semana), com exemplos: `0 9 * * *` (diário às 09:00), `0 9 * * 1-5` (dias úteis às 09:00) e `0 9 1 * *` (dia 1 de cada mês às 09:00);
+- pré-visualização das próximas 5 execuções e descrição em português;
+- estado do transporte (`smtp`, `gmail`, `json`, `none`) e aviso quando não envia (por exemplo, `Emails automáticos não serão enviados; configurar SMTP/Gmail.`);
+- última execução (data/hora, estado, modo e resumo) e origem da agenda (BD ou fallback do ambiente);
+- botão **Guardar** (Server Action autenticada admin/RH, sem segredos) e botão **Executar agora** (execução manual);
+- a agenda aplica-se às notificações de submissão, lembretes de domingo/sexta e resumos semanais; convites, reenvios e reposições de password manuais continuam a funcionar independentemente.
+
+Validação no servidor: exatamente 5 campos, minuto 0-59, hora 0-23, dia 1-31, mês 1-12, dia da semana 0-7 (0 e 7 = domingo), sem metacaracteres, até 100 caracteres e pelo menos uma ocorrência futura. O fuso é `TZ` (por omissão `Europe/Lisbon`).
+
+Fallback: enquanto não existir linha em `email_automation_settings`, é usado `CRON_SCHEDULE` do ambiente (ou `0 9 * * *`) com `enabled=true`. A primeira execução agendada ou o primeiro **Guardar** cria a linha; a partir daí a agenda vem da BD e alterações ao `CRON_SCHEDULE` do ambiente deixam de ter efeito. A tabela é criada vazia pela migração `drizzle/0002_email_automation_settings.sql`.
+
+### Execução manual e compatibilidade
+
+- `runCronNow` (Server Action admin/RH) e `GET /api/cron/notify-emails?force=1` (ou `?manual=1`) executam o envio fora da agenda, mesmo com `enabled=false`; nesse caso devolvem um aviso (`warning`) e não alteram a agenda nem o estado ativado/desativado. Registam `last_run_mode=manual` e não ocupam o dedupe do minuto agendado.
+- `EmailTrigger` (página de notificações) usa `runCronIfDue`: só executa se o minuto corresponder à agenda e se os emails estiverem ativos.
+- `POST` continua aceite com `Authorization: Bearer $CRON_SECRET`; com `ADMIN_DIGEST=1`, o POST em tempo real mantém o comportamento legado de não enviar (o resumo é enviado pelo GET agendado).
+- Com `ADMIN_DIGEST=1`, as notificações pendentes são agrupadas num único email por execução.
 
 Testar manualmente:
 
 ```bash
-# A partir do contentor do cron (usa o segredo embutido no arranque)
-$COMPOSE exec cron /usr/local/bin/ledger-cron-run
-
-# Ou a partir do host, contra a app publicada
+# Execução manual imediata (fora da agenda)
 curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
-  http://localhost:3000/api/cron/notify-emails
+  "http://localhost:3000/api/cron/notify-emails?force=1"
+
+# A partir do contentor do cron (usa o segredo embutido no arranque; sem force,
+# só executa se o minuto corresponder à agenda)
+$COMPOSE exec cron /usr/local/bin/ledger-cron-run
 ```
 
-Se alterar `CRON_SECRET` ou `CRON_SCHEDULE`, recrie o contentor do cron:
+Se alterar `CRON_SECRET`, recrie os contentores `app` e `cron`:
 
 ```bash
-$COMPOSE up -d --force-recreate cron
+$COMPOSE up -d --force-recreate app cron
 ```
+
+Alterar a agenda ou ativar/desativar no admin não requer restart nem redeploy. Alterar `CRON_SCHEDULE` no `.env` só tem efeito enquanto não existir configuração guardada na BD e requer recriar a app.
 
 ### SMTP
 
@@ -446,7 +484,7 @@ $COMPOSE up -d --force-recreate cron
 - Exemplos comuns: porta 587 com `SMTP_SECURE=false` (STARTTLS) ou porta 465 com `SMTP_SECURE=true` (TLS implícito).
 - Muitos fornecedores exigem uma app password em vez da password da conta.
 - Se o envio falhar, consulte `$COMPOSE logs -f app`; o healthcheck indica `email: configured` quando o transporte está configurado.
-- Para desativar emails (por exemplo, durante a instalação), use `EMAIL_TRANSPORT=none` e reinicie a app.
+- Para desativar emails (por exemplo, durante a instalação), use `EMAIL_TRANSPORT=none` e reinicie a app. Os emails automáticos ficam registados como `skipped` sem enviar; a agenda pode continuar guardada em `/hr/settings`.
 
 ### Recuperação de password e convites
 
@@ -689,17 +727,20 @@ Altere `APP_PORT` em `deploy/local/.env` (por exemplo `APP_PORT=3001`), atualize
 
 - Confirme `EMAIL_TRANSPORT`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` e `EMAIL_FROM`.
 - Com `EMAIL_TRANSPORT=smtp`, a app exige `SMTP_HOST` e `EMAIL_FROM`/`SMTP_USER`; se faltarem, o arranque falha com erro de configuração.
+- Em `/hr/settings`, cartão **Emails automáticos**, confirme o estado do transporte (um aviso indica se os emails não serão enviados), se os emails estão ativos, a agenda e a última execução. Com `EMAIL_TRANSPORT=none`, os envios ficam `skipped`.
 - Teste a partir do host para o servidor SMTP (porta 587/465) e verifique firewall/credenciais.
-- Veja `$COMPOSE logs -f app` e, para o resumo diário, `$COMPOSE logs -f cron`.
+- Veja `$COMPOSE logs -f app` e `$COMPOSE logs -f cron`.
 - Temporariamente, use `EMAIL_TRANSPORT=none` para isolar problemas de email do resto da app.
 
 ### O cron não envia notificações
 
-- Confirme `CRON_SECRET` igual no `.env` e que recriou o cron após o alterar: `$COMPOSE up -d --force-recreate cron`.
-- Teste o endpoint manualmente (secção 7); um 401 indica segredo errado; um 503/500 indica problema na app/BD.
+- Confirme `CRON_SECRET` igual no `.env` e que recriou `app` e `cron` após o alterar: `$COMPOSE up -d --force-recreate app cron`.
+- Em `/hr/settings`, cartão **Emails automáticos**, confirme se os emails estão ativos, a agenda (`* * * * *` corre todos os minutos; `0 9 * * *` só às 09:00 no fuso `TZ`), o estado do transporte e a última execução (`last_run_status`, `last_run_detail`).
+- Teste uma execução manual (secção 7): `GET /api/cron/notify-emails?force=1` com `Authorization: Bearer $CRON_SECRET`; um 401 indica segredo errado; um 503/500 indica problema na app/BD. O botão **Executar agora** faz o mesmo com sessão admin/RH.
 - Verifique `ADMIN_DIGEST`: com `1`, o cron agrupa notificações; um POST em tempo real não envia email em modo digest.
-- Confirme `TZ` e `CRON_SCHEDULE` (a agenda é no fuso indicado).
-- Veja `$COMPOSE logs cron`.
+- Confirme `TZ` (a agenda é avaliada nesse fuso; por omissão `Europe/Lisbon`).
+- Se a última execução estiver em `error` ou `partial`, o minuto seguinte do cron tenta de novo; veja `$COMPOSE logs -f app` e `$COMPOSE logs -f cron`.
+- Se nunca existiu configuração no admin, o fallback é `CRON_SCHEDULE` no serviço `app` (recriar a app após alterar o `.env`).
 
 ### Login em loop ou links de email errados
 

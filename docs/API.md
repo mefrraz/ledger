@@ -513,6 +513,46 @@ Em producao, substitua `http://localhost:3000` pelo valor de `APP_URL`. Os links
 
 ---
 
+## Endpoint interno de cron (emails automáticos)
+
+Este endpoint não faz parte da API pública `/api/v1`; é chamado pelo sidecar `cron` (a cada minuto) ou por um agendador externo e é autenticado com `CRON_SECRET`, não com API key.
+
+- `GET`/`POST /api/cron/notify-emails` com `Authorization: Bearer $CRON_SECRET`.
+  - Sem `CRON_SECRET` configurado: `503`. Segredo inválido: `401`.
+  - Sem `?force=1`: execução agendada. A aplicação lê `email_automation_settings` (ou o fallback `CRON_SCHEDULE`, por omissão `0 9 * * *`), respeita `enabled`, compara o minuto local no fuso `TZ` (por omissão `Europe/Lisbon`), faz dedupe por minuto local (`last_scheduled_slot`) e regista `last_run_at`, `last_run_status`, `last_run_detail` e `last_run_mode`.
+  - Fora da agenda, já executado no minuto ou com `enabled=false`: `200` com `{ "skipped": true, "reason": "...", "mode": "scheduled", ... }` e sem envio.
+  - Com `EMAIL_TRANSPORT=none` (ou transporte não configurado): não envia; regista `last_run_status=skipped` e responde `{ "skipped": true, "reason": "transporte de email não configurado", "ran": true, ... }`.
+  - Em erro: regista `last_run_status=error` (ou `partial`, se houve falhas parciais de envio) e o minuto seguinte do cron tenta de novo. O endpoint responde com o erro HTTP correspondente.
+  - `?force=1` (ou `?manual=1`): execução manual, mesmo fora da agenda. Se `enabled=false`, executa na mesma e devolve `warning`; não altera `enabled`, a agenda nem o dedupe do minuto agendado. `last_run_mode` fica `manual`.
+  - `POST` com `ADMIN_DIGEST=1` mantém o comportamento legado de não enviar (o resumo é enviado pelo `GET` agendado).
+
+Configuração e estado (admin/RH em `/hr/settings`, cartão **Emails automáticos**):
+
+| Campo (`email_automation_settings`) | Descrição |
+|---|---|
+| `enabled` | `true`/`false`: ativa ou desativa os envios automáticos. |
+| `cron_schedule` | Agenda de 5 campos (minuto hora dia do mês mês dia da semana), validada no servidor; máximo 100 caracteres; sem metacaracteres. |
+| `updated_at`, `updated_by` | Data/hora e utilizador admin/RH da última alteração da configuração. |
+| `last_run_at`, `last_run_status` | Data/hora e estado da última execução (`running`, `success`, `partial`, `error`, `skipped`). |
+| `last_run_detail`, `last_run_mode` | Resumo legível (sem segredos) e modo (`scheduled` ou `manual`). |
+| `last_scheduled_slot` | Minuto local (`YYYY-MM-DDTHH:mm`) da última tentativa agendada, usado para dedupe. |
+
+Exemplos:
+
+```bash
+# Execução manual imediata
+curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
+  "http://localhost:3000/api/cron/notify-emails?force=1"
+
+# Chamada agendada (o sidecar faz isto a cada minuto)
+curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
+  http://localhost:3000/api/cron/notify-emails
+```
+
+Limitações: a agenda é avaliada ao minuto; o fuso é o `TZ` da instalação (não configurável por utilizador); `json` não envia emails reais; alterações a `CRON_SCHEDULE` no ambiente só se aplicam enquanto não existir linha na BD (depois, a agenda vem do admin); o sidecar não precisa de restart quando a agenda muda.
+
+---
+
 ## Segurança
 
 - As API keys são guardadas em **hash SHA-256** (nunca em claro) e podem ser revogadas.

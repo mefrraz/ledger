@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useState } from "react";
 import toast from "react-hot-toast";
@@ -39,7 +39,7 @@ Ver notificações: ${APP_URL}/hr/notifications`,
   {
     id: "weekly_reminder",
     title: "Lembrete semanal",
-    trigger: "Domingo as 9h — trabalhadores sem folha na semana anterior",
+    trigger: "Domingo, na execução agendada: trabalhadores sem folha na semana anterior",
     subject: "Folha de serviço pendente",
     body: `Olá {name},
 
@@ -50,7 +50,7 @@ Por favor, submeta a sua folha o mais breve possível.`,
   {
     id: "weekly_stats",
     title: "Resumo semanal",
-    trigger: "Domingo as 9h — para todos os trabalhadores",
+    trigger: "Domingo, na execução agendada: para todos os trabalhadores",
     subject: "Resumo da semana",
     body: `Olá {name},
 
@@ -95,7 +95,7 @@ export default function EmailClient({ workers, obrasByWorker, submittedWorkerIds
 
     <div>
       <h3 className="text-sm font-semibold text-brand-soft tracking-wide uppercase mb-3">Emails automáticos</h3>
-      <p className="text-xs text-brand-muted mb-4">Estes emails são enviados automaticamente. Pode editar o assunto e o corpo.</p>
+      <p className="text-xs text-brand-muted mb-4">Estes emails são enviados automaticamente. Pode editar o assunto e o corpo. A agenda (ativar/desativar e horário) define-se em Definições, no cartão Emails automáticos.</p>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {PREDEFINED.map(t => (
           <div key={t.id} className="card flex flex-col justify-between gap-3">

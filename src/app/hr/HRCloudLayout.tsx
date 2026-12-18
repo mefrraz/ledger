@@ -14,9 +14,9 @@ const NAV = [
   { href: "/hr/invites", label: "Convites" },
   { href: "/hr/projects", label: "Obras" },
   { href: "/hr/clients", label: "Clientes" },
-  { href: "/hr/reports", label: "Relatorios" },
+  { href: "/hr/reports", label: "Relatórios" },
   { href: "/hr/emails", label: "Emails" },
-  { href: "/hr/notifications", label: "Notificacoes", badge: true },
+  { href: "/hr/notifications", label: "Notificações", badge: true },
   { href: "/hr/api-keys", label: "API Keys" },
   { href: "/hr/mcp", label: "MCP" },
 ];
@@ -92,7 +92,7 @@ export default function HRCloudLayout({ children }: { children: React.ReactNode 
             </Link>
           ))}
         </div>
-        <Link href="/hr/settings" className="text-xs text-brand-muted px-1 shrink-0">⚙️</Link>
+        <Link href="/hr/settings" aria-label="Definições" title="Definições" className="text-xs text-brand-muted px-1 shrink-0">⚙️</Link>
         <button onClick={async () => { await supabase.auth.signOut(); router.push("/auth/login"); }}
           className="text-xs text-brand-muted ml-1 shrink-0">Sair</button>
       </div>

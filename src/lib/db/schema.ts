@@ -31,6 +31,8 @@ import {
 import type {
   ApiKeyRole,
   AssignmentStatus,
+  EmailAutomationRunMode,
+  EmailAutomationRunStatus,
   EmailLogType,
   SheetStatus,
   UserRole,
@@ -318,6 +320,52 @@ export const weeklyEmailLog = pgTable(
   ]
 );
 
+// ── Emails automáticos (agenda configurável no admin) ───────────────────────
+
+/**
+ * Configuração singleton (id = 1) dos emails automáticos e estado da última
+ * execução. Enquanto não existir linha, a aplicação usa `CRON_SCHEDULE` do
+ * ambiente (fallback) com `enabled = true`.
+ *
+ * `last_scheduled_slot` guarda o minuto local (`YYYY-MM-DDTHH:mm` no fuso TZ)
+ * da última tentativa agendada e serve de dedupe entre chamadas do sidecar
+ * (que chama o endpoint a cada minuto).
+ */
+export const emailAutomationSettings = pgTable(
+  "email_automation_settings",
+  {
+    id: integer("id").primaryKey().default(1),
+    enabled: boolean("enabled").notNull().default(true),
+    cronSchedule: text("cron_schedule").notNull().default("0 9 * * *"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: uuid("updated_by").references(() => profiles.id, { onDelete: "set null" }),
+    lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+    lastRunStatus: text("last_run_status").$type<EmailAutomationRunStatus>(),
+    lastRunDetail: text("last_run_detail"),
+    lastRunMode: text("last_run_mode").$type<EmailAutomationRunMode>(),
+    lastScheduledSlot: text("last_scheduled_slot"),
+  },
+  (t) => [
+    check("email_automation_settings_singleton_check", sql`${t.id} = 1`),
+    check(
+      "email_automation_settings_cron_schedule_length_check",
+      sql`char_length(${t.cronSchedule}) BETWEEN 1 AND 100`
+    ),
+    check(
+      "email_automation_settings_last_run_status_check",
+      sql`${t.lastRunStatus} IS NULL OR ${t.lastRunStatus} IN ('running', 'success', 'partial', 'error', 'skipped')`
+    ),
+    check(
+      "email_automation_settings_last_run_mode_check",
+      sql`${t.lastRunMode} IS NULL OR ${t.lastRunMode} IN ('scheduled', 'manual')`
+    ),
+    check(
+      "email_automation_settings_last_scheduled_slot_length_check",
+      sql`${t.lastScheduledSlot} IS NULL OR char_length(${t.lastScheduledSlot}) <= 20`
+    ),
+  ]
+);
+
 // ── Metadados de ficheiros (rubricas / storage local) ───────────────────────
 
 export const rubricas = pgTable(
@@ -354,4 +402,6 @@ export type InviteRow = typeof invites.$inferSelect;
 export type InviteTokenRow = typeof inviteTokens.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type WeeklyEmailLogRow = typeof weeklyEmailLog.$inferSelect;
+export type EmailAutomationSettingsRow = typeof emailAutomationSettings.$inferSelect;
+export type NewEmailAutomationSettingsRow = typeof emailAutomationSettings.$inferInsert;
 export type RubricaRow = typeof rubricas.$inferSelect;

@@ -105,7 +105,7 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
     await conn.pool.query(
       `TRUNCATE TABLE work_entries, work_sheets, worker_projects, notifications, invites,
         invite_tokens, password_reset_tokens, api_keys, weekly_email_log, rubricas,
-        projects, clients, profiles, users RESTART IDENTITY CASCADE`
+        email_automation_settings, projects, clients, profiles, users RESTART IDENTITY CASCADE`
     );
   });
 
@@ -169,7 +169,7 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
 
   // ── 1. Schema e migrações ──────────────────────────────────────────────────
 
-  it("migrações: 14 tabelas, triggers, FKs e constraints; reaplicar é idempotente", async () => {
+  it("migrações: 15 tabelas, triggers, FKs e constraints; reaplicar é idempotente", async () => {
     const tables = await conn.pool.query<{ table_name: string }>(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name"
     );
@@ -177,6 +177,7 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
     expect(names).toEqual([
       "api_keys",
       "clients",
+      "email_automation_settings",
       "invite_tokens",
       "invites",
       "notifications",
@@ -192,11 +193,11 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
     ]);
 
     const migrations = await conn.pool.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations");
-    expect(migrations.rows[0].n).toBe(2);
+    expect(migrations.rows[0].n).toBe(3);
     // Terceira execução: idempotente.
     await migrate(db, { migrationsFolder: path.resolve(process.cwd(), "drizzle") });
     const migrationsAfter = await conn.pool.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations");
-    expect(migrationsAfter.rows[0].n).toBe(2);
+    expect(migrationsAfter.rows[0].n).toBe(3);
 
     const triggers = await conn.pool.query<{ tgname: string }>(
       "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname"

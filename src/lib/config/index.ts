@@ -6,10 +6,18 @@
  * Erros de configuração são explícitos e nunca expõem segredos.
  */
 import { z } from "zod";
+import {
+  CronScheduleError,
+  DEFAULT_CRON_SCHEDULE,
+  DEFAULT_TIMEZONE,
+  isValidTimeZone,
+  validateCronSchedule,
+} from "@/lib/cron/schedule";
 
 export type DataBackend = "local" | "supabase";
 export type EmailTransportMode = "auto" | "smtp" | "gmail" | "json" | "none";
 export type EffectiveEmailTransport = "smtp" | "gmail" | "json" | "none";
+export type CronScheduleSource = "env" | "default";
 
 export interface ConfigErrorIssue {
   path: string;
@@ -61,6 +69,12 @@ export interface AppConfig {
   storageDir: string;
   port: number;
   cronSecret?: string;
+  /** Fuso horário IANA usado pelo cron (TZ; por omissão Europe/Lisbon). */
+  timezone: string;
+  /** Agenda efetiva de fallback quando não há definições na BD. */
+  cronSchedule: string;
+  /** Indica se a agenda de fallback veio de CRON_SCHEDULE ou do valor por omissão. */
+  cronScheduleSource: CronScheduleSource;
   inviteCode?: string;
   adminDeletePassword?: string;
   adminEmail?: string;
@@ -112,6 +126,8 @@ const envSchema = z.object({
     z.coerce.number().int().min(1).max(65535).default(3000)
   ),
   CRON_SECRET: optionalString,
+  CRON_SCHEDULE: optionalString,
+  TZ: optionalString,
   INVITE_CODE: optionalString,
   ADMIN_DELETE_PASSWORD: optionalString,
   ADMIN_EMAIL: optionalString,
@@ -236,6 +252,29 @@ export function parseConfig(env: RawEnv = process.env as RawEnv): AppConfig {
     }
   }
 
+  const timezone = data.TZ || DEFAULT_TIMEZONE;
+  if (!isValidTimeZone(timezone)) {
+    issues.push({
+      path: "TZ",
+      message: "fuso horário inválido (ex.: Europe/Lisbon)",
+    });
+  }
+
+  let cronSchedule = DEFAULT_CRON_SCHEDULE;
+  if (data.CRON_SCHEDULE) {
+    try {
+      cronSchedule = validateCronSchedule(data.CRON_SCHEDULE, { timeZone: timezone });
+    } catch (error) {
+      issues.push({
+        path: "CRON_SCHEDULE",
+        message:
+          error instanceof CronScheduleError
+            ? error.message
+            : "agenda cron inválida (esperados 5 campos)",
+      });
+    }
+  }
+
   if (issues.length > 0) throw new ConfigError(issues);
 
   const appUrl = (data.APP_URL || data.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/+$/, "");
@@ -252,6 +291,9 @@ export function parseConfig(env: RawEnv = process.env as RawEnv): AppConfig {
     storageDir: data.STORAGE_DIR,
     port: data.PORT,
     cronSecret: data.CRON_SECRET,
+    timezone,
+    cronSchedule,
+    cronScheduleSource: data.CRON_SCHEDULE ? "env" : "default",
     inviteCode: data.INVITE_CODE,
     adminDeletePassword: data.ADMIN_DELETE_PASSWORD,
     adminEmail: data.ADMIN_EMAIL,

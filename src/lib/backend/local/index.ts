@@ -10,6 +10,7 @@ import * as notifications from "./notifications";
 import * as invites from "./invites";
 import * as apiKeys from "./api-keys";
 import * as weeklyEmailLog from "./weekly-email-log";
+import * as emailAutomation from "./email-automation";
 import * as rubricas from "./rubricas";
 
 export function createLocalBackend(db: Database): Backend {
@@ -91,6 +92,11 @@ export function createLocalBackend(db: Database): Backend {
     // Dedup emails semanais
     listWeeklyEmailLog: (actor, filter) => weeklyEmailLog.listWeeklyEmailLog(db, actor, filter),
     recordWeeklyEmail: (actor, input) => weeklyEmailLog.recordWeeklyEmail(db, actor, input),
+
+    // Emails automáticos (agenda configurável; admin/RH)
+    getEmailAutomationSettings: (actor) => emailAutomation.getEmailAutomationSettings(db, actor),
+    updateEmailAutomationSettings: (actor, input) =>
+      emailAutomation.updateEmailAutomationSettings(db, actor, input),
 
     // Rubricas
     listRubricas: (actor, filter) => rubricas.listRubricas(db, actor, filter),

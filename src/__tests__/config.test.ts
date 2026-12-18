@@ -129,6 +129,42 @@ describe("config", () => {
     expect(cfg.email.from).toBe("smtp-user");
   });
 
+  it("cron: fallback por omissão, normalização de CRON_SCHEDULE e TZ", () => {
+    const base = parseConfig(BASE_LOCAL);
+    expect(base.cronSchedule).toBe("0 9 * * *");
+    expect(base.cronScheduleSource).toBe("default");
+    expect(base.timezone).toBe("Europe/Lisbon");
+
+    const env = parseConfig({
+      ...BASE_LOCAL,
+      CRON_SCHEDULE: "  0   9 * * 1-5 ",
+      TZ: "Europe/Lisbon",
+    });
+    expect(env.cronSchedule).toBe("0 9 * * 1-5");
+    expect(env.cronScheduleSource).toBe("env");
+    expect(env.timezone).toBe("Europe/Lisbon");
+  });
+
+  it("cron: rejeita CRON_SCHEDULE inválido e TZ inválido", () => {
+    try {
+      parseConfig({ ...BASE_LOCAL, CRON_SCHEDULE: "0 9 * *" });
+      throw new Error("devia ter falhado");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      const paths = (error as ConfigError).issues.map((i) => i.path);
+      expect(paths).toContain("CRON_SCHEDULE");
+    }
+
+    try {
+      parseConfig({ ...BASE_LOCAL, TZ: "Nao/Existe" });
+      throw new Error("devia ter falhado");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      const paths = (error as ConfigError).issues.map((i) => i.path);
+      expect(paths).toContain("TZ");
+    }
+  });
+
   it("getConfig lê process.env", () => {
     const previous = { ...process.env };
     try {

@@ -1,8 +1,8 @@
-﻿import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { startOfWeek, subDays, format } from "date-fns";
-import { runLocalCron } from "@/lib/cron/local";
+import { runManualCron, runScheduledCron } from "@/lib/cron/automation";
 import { toHttpError } from "@/lib/backend/http";
 
 const APP_URL = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
@@ -250,24 +250,38 @@ async function handleCron(request: Request, method: string) {
 
 /**
  * Modo local: exige CRON_SECRET em GET e POST (Authorization: Bearer ...).
- * O agendamento é externo (cron do host/sidecar); ADMIN_DIGEST=1 agrupa.
+ * O sidecar chama este endpoint a cada minuto; a aplicação decide se é devido
+ * com base nas definições guardadas no admin (fallback: CRON_SCHEDULE do env)
+ * e no fuso TZ. `?force=1` (ou `manual=1`) executa já, fora da agenda.
+ * ADMIN_DIGEST=1 agrupa as notificações num só email.
  */
 async function handleLocalCron(request: Request, method: string) {
+  const noStore = { "Cache-Control": "no-store" };
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret) {
-    return NextResponse.json({ error: "CRON_SECRET não configurado." }, { status: 503 });
+    return NextResponse.json(
+      { error: "CRON_SECRET não configurado." },
+      { status: 503, headers: noStore }
+    );
   }
   const authHeader = request.headers.get("authorization");
   if (authHeader !== `Bearer ${cronSecret}`) {
-    return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
+    return NextResponse.json({ error: "Não autorizado." }, { status: 401, headers: noStore });
   }
+  const params = new URL(request.url).searchParams;
+  const force =
+    params.get("force") === "1" ||
+    params.get("manual") === "1" ||
+    params.get("mode") === "manual";
   try {
-    const result = await runLocalCron({ method: method === "POST" ? "POST" : "GET" });
-    return NextResponse.json(result);
+    const result = force
+      ? await runManualCron({})
+      : await runScheduledCron({ method: method === "POST" ? "POST" : "GET" });
+    return NextResponse.json(result, { headers: noStore });
   } catch (error) {
     console.error("[cron] local error:", error);
     const { status, body, headers } = toHttpError(error);
-    return NextResponse.json(body, { status, headers });
+    return NextResponse.json(body, { status, headers: { ...headers, ...noStore } });
   }
 }
 

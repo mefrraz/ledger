@@ -21,7 +21,7 @@ A instalação local corre tudo em contentores na sua máquina ou servidor:
 - **app**: Next.js 14 (Node 20), utilizador não-root, healthcheck em `/api/health`.
 - **db**: PostgreSQL 16, sem porta pública, dados em `deploy/local/data/postgres`.
 - **storage**: ficheiros e anexos em `deploy/local/data/storage`.
-- **cron**: sidecar Alpine (crond + curl) que chama `/api/cron/notify-emails` diariamente às 09:00, configurável por `CRON_SCHEDULE`.
+- **cron**: sidecar Alpine (crond + curl) que chama `/api/cron/notify-emails` a cada minuto; a aplicação decide se é devido com base na agenda configurada em `/hr/settings` (fallback `CRON_SCHEDULE`).
 - **email**: SMTP (Nodemailer); o transporte Gmail continua disponível como opção.
 
 Não são necessários Supabase, Vercel, n8n nem qualquer serviço cloud.
@@ -104,6 +104,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Validação em massa | Validar várias folhas de uma vez |
 | Obras e clientes | CRUD completo |
 | Emails | Templates, envio em massa e lembretes |
+| Emails automáticos | Agenda cron configurável, ativar/desativar, pré-visualização, estado do transporte e última execução em `/hr/settings` |
 | API Keys | Chaves para API REST e MCP |
 
 ### Integração (API + MCP)
@@ -127,6 +128,8 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | `none` | Não envia; as respostas admin devolvem `invite.url`/`url` para o RH copiar o link |
 
 Com `smtp`/`gmail`, uma falha de envio não perde a conta: a resposta inclui o link de fallback. O Gmail exige uma **app password** (ou OAuth), não a password normal da conta.
+
+Os emails automáticos (notificações de submissão, lembretes de domingo/sexta e resumos semanais) seguem a agenda definida em `/hr/settings`, no fuso `TZ` (por omissão `Europe/Lisbon`). O sidecar chama o endpoint a cada minuto e a aplicação decide se é hora; ativar/desativar ou mudar a agenda não exige reiniciar o cron. Sem `EMAIL_TRANSPORT` configurado (ou com `none`), os envios automáticos ficam `skipped` e a UI mostra um aviso claro. Convites, reenvios e reposições de password manuais continuam independentes da agenda.
 
 ### White-label
 
@@ -174,14 +177,14 @@ Browser (Next.js)
     |
     |-- /api/v1/* -------------> API REST (API keys)
     |-- /api/mcp --------------> Servidor MCP (streamable HTTP)
-    |-- /api/cron/notify-emails (cron sidecar, Authorization: Bearer)
+    |-- /api/cron/notify-emails (cron sidecar a cada minuto, Authorization: Bearer)
     |
     |-- PostgreSQL 16 (contentor "db", rede interna, sem porta publica)
     |-- Storage local (volume ./data/storage)
     `-- SMTP (notificacoes e convites)
 ```
 
-O cron sidecar corre na rede interna e chama a app por `http://app:3000/api/cron/notify-emails` com `Authorization: Bearer $CRON_SECRET`.
+O cron sidecar corre na rede interna e chama a app por `http://app:3000/api/cron/notify-emails` com `Authorization: Bearer $CRON_SECRET` a cada minuto. A aplicação aplica a agenda guardada (ou o fallback `CRON_SCHEDULE`), o estado ativado/desativado e o dedupe por minuto. Execuções manuais usam `?force=1` ou o botão **Executar agora** em `/hr/settings`.
 
 ### Modo cloud (opcional, legado)
 
@@ -240,7 +243,7 @@ src/
 │   ├── api/
 │   │   ├── v1/                    # API REST publica
 │   │   ├── mcp/                   # Servidor MCP
-│   │   ├── cron/                  # Notificacoes agendadas
+│   │   ├── cron/                  # Notificacoes e emails automaticos agendados
 │   │   └── health/                # Healthcheck (/api/health)
 │   ├── auth/                      # Login, registo, recuperacao de password
 │   ├── hr/                        # Painel admin/RH
@@ -258,7 +261,7 @@ scripts/                           # Migracoes, seed e criacao de admin
 deploy/local/
 ├── docker-compose.yml             # Stack self-hosted (db, app, cron)
 ├── cron.Dockerfile                # Imagem do sidecar de cron
-├── cron-entrypoint.sh             # Agendamento e chamada ao endpoint de cron
+├── cron-entrypoint.sh             # Chamada ao endpoint de cron a cada minuto
 ├── entrypoint.sh                  # Validacao, migracoes e arranque da app
 ├── healthcheck.mjs                # Healthcheck da app
 ├── .env.example                   # Exemplo de configuracao local
@@ -291,11 +294,14 @@ docs/
 - API de administração de colaboradores: criar conta/convite, alterar email, desativar/reativar, reenviar convite, reset, link de convite e atribuição de obras; `external_ref` para associação a sistemas externos (por exemplo, DSH/Colaboradores).
 - `GET /api/v1/trabalhadores?include=projects` e `GET /api/v1/obras` com cliente; MCP atualizado; 93 testes e smoke HTTP admin.
 - Transporte `none` com links de convite/reset para copiar; fallback quando o email falha.
+- Emails automáticos com agenda cron configurável no admin (`/hr/settings`): ativar/desativar, exemplos, pré-visualização das próximas execuções, estado do transporte e da última execução; sidecar chama o endpoint a cada minuto e a aplicação decide (fuso `TZ`, dedupe, fallback `CRON_SCHEDULE`, execução manual).
+- Sidebar com acentuação PT-PT correta (`Relatórios`, `Notificações`, `Definições`, etc.), no desktop e no menu mobile.
+- SMTP Gmail configurado na instalação de 18/12 com app password e remetente Gmail; convite real entregue. `From: rh@eqx.pt` pelo Gmail é bloqueado por DMARC (eqx.pt `p=reject; adkim=s; aspf=s`), por isso o remetente efetivo é o Gmail enquanto não for usado o SMTP autenticado de `mail.eqx.pt` ou ajustado SPF/DKIM/DMARC.
 - Backup de produção inclui o dump da base de dados e os dados locais; restauro testado.
 
 ### O que falta
 
-- **SMTP/Gmail**: a instalação atual não tem uma app password configurada; os convites/resets funcionam por link copiado. Configurar `EMAIL_TRANSPORT=smtp`/`gmail` com credenciais válidas e testar envio real.
+- **Remetente `rh@eqx.pt`**: o envio pelo Gmail usa o endereço Gmail no `From` por causa do DMARC de eqx.pt; para mostrar `rh@eqx.pt` é preciso SMTP autenticado de `mail.eqx.pt` (password da caixa), "Send through your own mail server" no Gmail, ou ajuste de SPF/DKIM/DMARC. Ver `GUIA-SMTP-LEDGER.md` na instalação.
 - **Sincronização Monday**: desenho Monday-first (webhook + reconciliação) documentado; implementação pendente.
 - **Testes de browser**: Playwright preparado, mas sem execução e2e num browser real no servidor.
 - **Modo cloud**: preservado e compilado, sem validação contra Supabase real.

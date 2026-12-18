@@ -20,6 +20,8 @@ A indentação e os nomes de campos seguem o schema existente (snake_case), para
 | `STORAGE_DIR` | não | `./data/storage` | Raiz do storage local. No Compose: `/app/data/storage`. |
 | `PORT` | não | `3000` | Porta do `next start`. |
 | `CRON_SECRET` | recomendado | - | Protege `/api/cron/notify-emails` no modo local (`Authorization: Bearer ...` em GET e POST). Sem ele o endpoint responde 503. |
+| `CRON_SCHEDULE` | não | `0 9 * * *` | Fallback da agenda de emails automaticos (5 campos, validada no arranque, fuso `TZ`) enquanto nao existir linha em `email_automation_settings`. |
+| `TZ` | não | `Europe/Lisbon` | Fuso horario da agenda de emails automaticos, cron, logs e base de dados. Validado como fuso IANA. |
 | `INVITE_CODE` | não | - | Código de registo público controlado. Vazio: registo público desativado (só convites da BD). |
 | `ADMIN_DELETE_PASSWORD` | não | - | Confirmacao de eliminacao de utilizadores. O backend nao a verifica; a rota/action de delete deve pedi-la e compara-la em tempo constante (ver secao 9). |
 | `ADMIN_EMAIL` | não | - | Destinatario das notificacoes (cron) e email por omissao de `create-admin`. |
@@ -39,9 +41,10 @@ Nota de compatibilidade cloud: o codigo cloud existente nao le `DATA_BACKEND`; c
 
 ## 2. Base de dados local (Drizzle)
 
-Ficheiros: `src/lib/db/schema.ts`, `src/lib/db/index.ts`, `src/lib/db/errors.ts`, `drizzle.config.ts`, `drizzle/0000_init_local.sql`, `drizzle/0001_triggers.sql`, `drizzle/meta/*`.
+Ficheiros: `src/lib/db/schema.ts`, `src/lib/db/index.ts`, `src/lib/db/errors.ts`, `drizzle.config.ts`, `drizzle/0000_init_local.sql`, `drizzle/0001_triggers.sql`, `drizzle/0002_email_automation_settings.sql`, `drizzle/meta/*`.
 
-- 14 tabelas: `users`, `profiles`, `password_reset_tokens`, `clients`, `projects`, `work_sheets`, `work_entries`, `worker_projects`, `notifications`, `invites`, `invite_tokens`, `api_keys`, `weekly_email_log`, `rubricas`.
+- 15 tabelas: `users`, `profiles`, `password_reset_tokens`, `clients`, `projects`, `work_sheets`, `work_entries`, `worker_projects`, `notifications`, `invites`, `invite_tokens`, `api_keys`, `weekly_email_log`, `email_automation_settings`, `rubricas`.
+- **`email_automation_settings`**: singleton (`id = 1`), `enabled`, `cron_schedule` (5 campos, 1..100 chars), `updated_at`, `updated_by` -> `profiles`, `last_run_at`, `last_run_status` (`running`/`success`/`partial`/`error`/`skipped`), `last_run_detail`, `last_run_mode` (`scheduled`/`manual`), `last_scheduled_slot` (dedupe do minuto local). Criada vazia; sem linha, a app usa o fallback `CRON_SCHEDULE`.
 - **Nao existe tabela `shifts`** no v10.5: `012_shifts.sql` cria a coluna `work_entries.shift` (`morning` | `afternoon`), que foi preservada. O turno e' sempre `work_entries.shift`.
 - **Sem RLS**: a autorizacao e' feita em `src/lib/backend` (e nos helpers de auth). Nao ha politicas nem `auth.uid()`.
 - **`profiles`**: `id` FK -> `users.id` ON DELETE CASCADE. `profiles.role` e' a fonte unica do role (`worker` | `admin` | `hr`). `profiles.email` espelha `users.email` (indice unico em `lower(email)`). `profiles.external_ref` (texto, unico, nullable) mapeia IDs externos. `onboarded` e `requires_approval` como no Supabase.
@@ -303,7 +306,13 @@ Ficheiros: `src/lib/email/{transport,templates,index}.ts`.
   - `POST` em modo digest e' ignorado (como no legado).
   - Tal como no codigo legado, os lembretes de domingo/sexta consideram qualquer folha existente para a semana como submetida (mesmo em `draft`); se se pretender exigir `submitted`, filtrar por `status` em `runLocalCron`.
   - Sem transporte configurado devolve `{skipped:true, reason}`.
-- **Rota `/api/cron/notify-emails`**: `GET` e `POST`. Com `DATA_BACKEND=local`, exige `Authorization: Bearer $CRON_SECRET` (sem `CRON_SECRET` -> 503; errado -> 401) e corre `runLocalCron`. Com `DATA_BACKEND` diferente, mantem o codigo Supabase legado (incluindo `x-vercel-cron`/pg_net). Agendar no host/sidecar (ex.: diario as 09:00).
+- **Agenda e automacao** (`src/lib/cron/schedule.ts`, `src/lib/cron/automation.ts`, `src/lib/cron/display.ts`, `src/lib/backend/local/email-automation.ts`):
+  - Matcher cron interno (5 campos, `*`, listas, intervalos, passos, domingo `0`/`7`), sem dependencias novas; validacao no servidor (intervalos, limites, sem metacaracteres, max. 100 chars, pelo menos uma ocorrencia futura); avaliacao no fuso `TZ` (por omissao `Europe/Lisbon`), com DST tratado por hora local de parede.
+  - `runScheduledCron`: le `email_automation_settings` (fallback `CRON_SCHEDULE`), respeita `enabled`, verifica se o minuto local corresponde a agenda, faz claim atomico do minuto (`last_scheduled_slot`) para dedupe, corre `runLocalCron` e grava `last_run_*`. Em erro (ou falhas parciais) regista `error`/`partial` e o minuto seguinte do cron tenta de novo. `POST` em `ADMIN_DIGEST=1` mantem o skip legado.
+  - `runManualCron`: executa sempre fora da agenda; com `enabled=false` executa na mesma e devolve `warning`; nao altera configuracao nem dedupe agendado.
+  - `runCronNow` (Server Action admin/RH) e `?force=1`/`?manual=1` usam `runManualCron`; `runCronIfDue` (usado pelo `EmailTrigger`) usa `runScheduledCron`.
+  - `getEmailAutomationSettings`/`updateEmailAutomationSettings` no backend local: leitura/escrita admin/RH (worker -> 403; sem segredos); validacao da agenda no servidor; `updated_by` preenchido para utilizadores.
+- **Rota `/api/cron/notify-emails`**: `GET` e `POST`. Com `DATA_BACKEND=local`, exige `Authorization: Bearer $CRON_SECRET` (sem `CRON_SECRET` -> 503; errado -> 401) e corre `runScheduledCron` por omissao, ou `runManualCron` com `?force=1`/`?manual=1`. Com `DATA_BACKEND` diferente, mantem o codigo Supabase legado (incluindo `x-vercel-cron`/pg_net). O sidecar chama o endpoint a cada minuto (`* * * * *`); a agenda ativa/desativada e decidida pela app, sem restart do cron.
 
 ---
 
@@ -441,13 +450,13 @@ Nao podem chamar `getBackend()` (Node/DB). Opcoes: (a) passar dados do Server Co
 ## 9. Estado atual e pendencias
 
 **Concluido e verificado**
-- Schema Drizzle + 2 migracoes + triggers; `db:migrate` idempotente em Postgres 16 (testado 3x).
+- Schema Drizzle + 3 migracoes + triggers; `db:migrate` idempotente em Postgres 16 (testado 3x).
 - Scripts `db:migrate`, `db:seed`, `create-admin` (idempotentes; testados em Postgres real).
 - Backend local completo (utilizadores/perfis, clientes, obras, atribuicoes, folhas/entradas, notificacoes, convites/tokens, API keys, weekly email log, rubricas) com autorizacao worker/hr/admin/API key/system.
 - Auth.js v5: Credentials + Argon2id + JWT cookie HttpOnly/SameSite/Secure (quando https) + `token_version`; helpers `auth`, `getCurrentUser`, `requireUser`, `requireRole`, `getSessionActor`, `requireActor`, `getApiKeyActor`; servico de convites/reset/provision/resend/change password; rate limit em memoria; rota `/api/auth/[...nextauth]`; middleware local.
 - Storage local (rubricas privadas + branding publico), rotas GET/DELETE/POST, helpers client e exportacao.
 - Email (SMTP/Gmail/json/none), templates, cron local, rota `/api/cron/notify-emails` com branch local; health `/api/health`.
-- Testes: 8 ficheiros unitarios (74 testes) + 1 integracao (11 testes em Postgres real, saltados sem `TEST_DATABASE_URL`).
+- Testes: 10 ficheiros unitarios (99 testes) + 3 integracao (27 testes em Postgres real, saltados sem `TEST_DATABASE_URL`), incluindo matcher cron/DST e definicoes/agendamento/dedupe/endpoint de emails automaticos.
 - Smoke HTTP manual: health 200; login NextAuth 200 + cookie `HttpOnly/SameSite=Lax`; sessao com role; `/hr` sem sessao -> 307; worker -> `/hr` 307; storage upload/GET (dono 200, anonimo 401, outro worker 403); cron 401 sem segredo / 200 com Bearer; rate limit (11a tentativa `rate_limited`); reset via `create-admin --reset-password` invalida cookie antigo (sessao null).
 - `npm run build` passa sem nenhuma env (como no builder Docker) e com env cloud dummy; `npm run typecheck` passa. `next.config.js`: `experimental.serverComponentsExternalPackages: ["@node-rs/argon2"]`.
 
@@ -460,7 +469,7 @@ Nao podem chamar `getBackend()` (Node/DB). Opcoes: (a) passar dados do Server Co
 - API v1, `export-sheet`, `send-emails`, `create-user`, `resend-invite`, `set-password`, `update-profile`, `update-user`, `users/[id]`, `check-invite` e MCP usam backend/auth/storage locais em modo local; ramos cloud legados mantidos. `/api/use-invite` e `/api/assign-invite-obras` respondem 410 em modo local (o registo e atomico em `/api/auth/register`).
 - `src/lib/api-auth.ts` e wrapper local (`getApiKeyActor`); autenticacao cloud legada ficou em `src/lib/supabase/api-auth.ts`. Chaves `ldg_` e legadas `eqx_` validas por hash; roles read/admin; rate limit 60/min por IP.
 - `external_ref`: exposto em `listar_trabalhadores` (MCP e `/api/v1/trabalhadores?external_ref=...`) e em `GET /api/v1/trabalhadores/:external_ref` (modo local).
-- `EmailTrigger` em modo local chama a action `runCronNow` (sessao admin/RH; sem expor `CRON_SECRET`); cron local continua a usar templates/backend/email locais.
+- `EmailTrigger` em modo local chama a action `runCronIfDue` (so executa se o minuto corresponder a agenda e se os emails estiverem ativos; sessao admin/RH; sem expor `CRON_SECRET`); a execucao manual usa `runCronNow`/botao **Executar agora**; cron local continua a usar templates/backend/email locais.
 - Validado com Postgres 16 temporario: `npm run typecheck`, `npm run lint`, `npm test` (85/85 com `TEST_DATABASE_URL`), `npm run build` sem env e smoke HTTP local (auth, paginas HR/worker, convites/registo, folha via Server Action, validacao, API v1, MCP, rubricas, exportacao Word com rubrica, cron, emails, delete com `ADMIN_DELETE_PASSWORD`).
 
 **Limitacoes / pendencias**
@@ -486,7 +495,7 @@ Nao podem chamar `getBackend()` (Node/DB). Opcoes: (a) passar dados do Server Co
   TEST_DATABASE_URL=postgresql://ledger:pw@127.0.0.1:55433/ledger_test npm test
   docker stop ledger-test-pg
   ```
-  Cobertura de integracao: migracoes/triggers/constraints; CRUD e autorizacao de utilizadores, clientes, obras, atribuicoes, folhas/entradas/notificacoes, API keys, convites/tokens, reset de password, `token_version`, storage (dono/role/publico/path traversal) e cron (digest, lembretes, resumos, dedup, sexta).
+  Cobertura de integracao: migracoes/triggers/constraints; CRUD e autorizacao de utilizadores, clientes, obras, atribuicoes, folhas/entradas/notificacoes, API keys, convites/tokens, reset de password, `token_version`, storage (dono/role/publico/path traversal), cron (digest, lembretes, resumos, dedup, sexta) e emails automaticos (definicoes admin/RH vs worker, fallback env, enabled=false, transporte none, dedupe/concorrencia, retry apos erro, rota com CRON_SECRET e `?force=1`).
 - `npm run typecheck` (`tsc --noEmit`).
 - `npm run build` (modo Docker builder: sem env; modo cloud: com `NEXT_PUBLIC_SUPABASE_*` dummy).
 - `node --check scripts/*.mjs scripts/lib/*.mjs`.

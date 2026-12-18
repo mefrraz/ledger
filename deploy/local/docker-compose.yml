@@ -87,6 +87,8 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_DIGEST: ${ADMIN_DIGEST:-1}
       CRON_SECRET: ${CRON_SECRET:-}
+      # Fallback da agenda quando ainda nao existe configuracao no admin.
+      CRON_SCHEDULE: ${CRON_SCHEDULE:-0 9 * * *}
       INVITE_CODE: ${INVITE_CODE:-}
       ADMIN_DELETE_PASSWORD: ${ADMIN_DELETE_PASSWORD:-}
       # Apenas necessarias para comandos pontuais (create-admin / db:seed).
@@ -136,9 +138,10 @@ services:
         condition: service_healthy
     environment:
       TZ: ${TZ:-Europe/Lisbon}
-      CRON_SCHEDULE: ${CRON_SCHEDULE:-0 9 * * *}
       CRON_SECRET: ${CRON_SECRET:-}
       CRON_TARGET: ${CRON_TARGET:-http://app:3000/api/cron/notify-emails}
+      # O sidecar chama o endpoint a cada minuto; a agenda ativa/desativada e
+      # decidida pela aplicacao (definicoes do admin; fallback CRON_SCHEDULE na app).
     networks:
       - ledger
 

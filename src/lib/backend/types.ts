@@ -8,6 +8,9 @@ import type {
   ApiKeyRole,
   AssignmentStatus,
   DayKey,
+  EmailAutomationRunMode,
+  EmailAutomationRunStatus,
+  EmailAutomationScheduleSource,
   EmailLogType,
   SheetStatus,
   ShiftKey,
@@ -167,6 +170,27 @@ export interface WeeklyEmailLogDTO {
   week_start: string;
   email_type: EmailLogType;
   sent_at: Date | null;
+}
+
+/** Definições dos emails automáticos (singleton; fallback para env se não persistido). */
+export interface EmailAutomationSettingsDTO {
+  enabled: boolean;
+  cron_schedule: string;
+  timezone: string;
+  /** `db`: definições guardadas; `env`/`default`: fallback CRON_SCHEDULE. */
+  source: EmailAutomationScheduleSource;
+  persisted: boolean;
+  updated_at: Date | null;
+  updated_by: string | null;
+  last_run_at: Date | null;
+  last_run_status: EmailAutomationRunStatus | null;
+  last_run_detail: string | null;
+  last_run_mode: EmailAutomationRunMode | null;
+}
+
+export interface EmailAutomationSettingsInput {
+  enabled: boolean;
+  cron_schedule: string;
 }
 
 export interface RubricaDTO {
@@ -496,6 +520,13 @@ export interface Backend {
     actor: Actor,
     input: { worker_id: string; week_start: string; email_type: EmailLogType }
   ): Promise<{ recorded: boolean }>;
+
+  // Emails automáticos (agenda configurável; admin/RH)
+  getEmailAutomationSettings(actor: Actor): Promise<EmailAutomationSettingsDTO>;
+  updateEmailAutomationSettings(
+    actor: Actor,
+    input: EmailAutomationSettingsInput
+  ): Promise<EmailAutomationSettingsDTO>;
 
   // Metadados de rubricas (storage local)
   listRubricas(actor: Actor, filter?: ListRubricasFilter): Promise<RubricaDTO[]>;

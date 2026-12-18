@@ -8,7 +8,8 @@ import { getBackend } from "@/lib/backend";
 import { toBackendError } from "@/lib/backend/errors";
 import type { Actor } from "@/lib/backend/authz";
 import { isLocalMode } from "@/lib/config";
-import { runLocalCron } from "@/lib/cron/local";
+import { runManualCron, runScheduledCron } from "@/lib/cron/automation";
+import type { EmailAutomationSettingsDTO } from "@/lib/backend/types";
 
 export interface ActionResult {
   success?: boolean;
@@ -16,6 +17,10 @@ export interface ActionResult {
   count?: number;
   key?: string;
   skipped?: boolean;
+  ran?: boolean;
+  warning?: string;
+  reason?: string;
+  settings?: EmailAutomationSettingsDTO;
 }
 
 async function localAction(fn: (actor: Actor) => Promise<ActionResult>): Promise<ActionResult> {
@@ -502,10 +507,69 @@ export async function runCronNow(): Promise<ActionResult> {
   if (!isLocalMode()) {
     return { error: "Disponível apenas no modo local." };
   }
-  return localAction(async () => {
-    const result = await runLocalCron({ method: "GET" });
+  return localAction(async (actor) => {
+    const result = await runManualCron({ actor });
     revalidatePath("/hr/notifications");
+    revalidatePath("/hr/settings");
     revalidatePath("/hr", "layout");
-    return { success: true, skipped: Boolean(result.skipped), count: result.notifications?.sent ?? 0 };
+    const settings = await getBackend().getEmailAutomationSettings(actor);
+    return {
+      success: true,
+      ran: true,
+      skipped: Boolean(result.skipped),
+      reason: result.reason,
+      warning: result.warning,
+      count: result.notifications?.sent ?? 0,
+      settings,
+    };
+  });
+}
+
+/**
+ * Modo local: executa o cron agendado apenas se o minuto atual corresponder
+ * à agenda guardada e se os emails automáticos estiverem ativos. Usado pelo
+ * EmailTrigger (envio automático), que assim respeita o ativar/desativar e a
+ * agenda definidos no admin (ao contrário de `runCronNow`, que é manual).
+ */
+export async function runCronIfDue(): Promise<ActionResult> {
+  if (!isLocalMode()) {
+    return { error: "Disponível apenas no modo local." };
+  }
+  return localAction(async (actor) => {
+    // A ação é acionada por admin/RH (página de notificações); executar o
+    // agendado exige o mesmo papel.
+    const result = await runScheduledCron({ actor });
+    revalidatePath("/hr/notifications");
+    revalidatePath("/hr/settings");
+    revalidatePath("/hr", "layout");
+    return {
+      success: true,
+      ran: result.ran,
+      skipped: Boolean(result.skipped),
+      reason: result.reason,
+      count: result.notifications?.sent ?? 0,
+    };
+  });
+}
+
+/**
+ * Guarda as definições dos emails automáticos (admin/RH, modo local).
+ * Valida a agenda no servidor; nunca recebe nem devolve segredos.
+ */
+export async function saveEmailAutomationSettings(input: {
+  enabled: boolean;
+  cron_schedule: string;
+}): Promise<ActionResult> {
+  if (!isLocalMode()) {
+    return { error: "Disponível apenas no modo local." };
+  }
+  return localAction(async (actor) => {
+    const settings = await getBackend().updateEmailAutomationSettings(actor, {
+      enabled: input?.enabled,
+      cron_schedule: input?.cron_schedule,
+    });
+    revalidatePath("/hr/settings");
+    revalidatePath("/hr", "layout");
+    return { success: true, settings };
   });
 }
