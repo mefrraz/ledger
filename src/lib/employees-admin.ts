@@ -296,10 +296,13 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
         patch.email = normalizeEmail(body.email);
       }
       if (body.external_ref !== undefined) {
-        if (typeof body.external_ref !== "string" || !body.external_ref.trim()) {
+        if (body.external_ref === null) {
+          patch.external_ref = null;
+        } else if (typeof body.external_ref !== "string" || !body.external_ref.trim()) {
           throw new ValidationError("Campo external_ref obrigatório e não pode ser vazio.");
+        } else {
+          patch.external_ref = requireString(body.external_ref, "external_ref", { max: 200 });
         }
-        patch.external_ref = requireString(body.external_ref, "external_ref", { max: 200 });
       }
       if (body.disabled !== undefined) {
         if (typeof body.disabled !== "boolean") {

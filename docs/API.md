@@ -217,7 +217,7 @@ Campos aceites (todos opcionais, mas é necessário enviar pelo menos um):
 
 - `email`: normalizado e único; atualiza `users.email` e `profiles.email`; **incrementa `token_version` e invalida todas as sessões**;
 - `disabled`: booleano; `true` desativa (invalida sessões, proíbe desativar a própria conta por sessão e o último perfil admin/RH), `false` reativa;
-- `external_ref`: não vazio, único; também atualiza `profiles.external_ref`.
+- `external_ref`: não vazio e único; `null` limpa a associação (desassocia a conta sem apagar o utilizador, o email ou a password), deixando-a disponível para associar a outro colaborador.
 
 `role` não pode ser alterado por este endpoint (`400` se tentar mudar). Campos desconhecidos são ignorados. `disabled` usa as mesmas guardas e invalidação de sessões que `setUserDisabled`.
 

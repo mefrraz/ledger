@@ -469,6 +469,19 @@ describeDb("API admin de colaboradores (REST v1, modo local)", () => {
     );
     expect(emptyRef.status).toBe(400);
 
+    // external_ref: null desassocia a conta do colaborador (o email/password mantem-se).
+    const clearRef = await trabalhadorRoute.PATCH(
+      req("PATCH", `/api/v1/trabalhadores/${workerId}`, { key: adminKey, body: { external_ref: null } }),
+      { params: { id: workerId } }
+    );
+    expect(clearRef.status).toBe(200);
+    expect((await jsonOf(clearRef)).trabalhador.external_ref).toBeNull();
+    const relink = await trabalhadorRoute.PATCH(
+      req("PATCH", `/api/v1/trabalhadores/${workerId}`, { key: adminKey, body: { external_ref: "EQX-0001" } }),
+      { params: { id: workerId } }
+    );
+    expect(relink.status).toBe(200);
+
     // Email: normalizado, atualiza users+profiles, incrementa token_version e invalida sessao.
     const emailPatch = await trabalhadorRoute.PATCH(
       req("PATCH", `/api/v1/trabalhadores/${workerId}`, {
