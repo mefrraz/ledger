@@ -1,15 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { useState, useCallback } from "react";
 import { format, addDays, startOfWeek } from "date-fns";
 import { useRouter } from "next/navigation";
 import { pt } from "date-fns/locale";
 import MonthCalendar from "@/components/MonthCalendar";
 import DeleteUserButton from "./DeleteUserButton";
 import toast from "react-hot-toast";
-import { markAsReviewed } from "@/app/hr/actions";
-import { adminUpdateUser } from "@/app/hr/actions";
+import { markAsReviewed, adminUpdateUser, updateProfile, assignWorkerProject, removeWorkerProject } from "@/app/hr/actions";
 import { calcMinutes, formatMinutes } from "@/lib/utils";
 import { DAY_LABELS, WORK_TYPE_LABELS } from "@/lib/types";
 
@@ -18,32 +16,37 @@ const WT = WORK_TYPE_LABELS;
 
 const DAY_KEYS = ["monday","tuesday","wednesday","thursday","friday","saturday"];
 
-export default function UserProfileClient({ userId, profile, sheets: initialSheets, userEmail }: { userId: string; profile: any; sheets: any[]; userEmail: string }) {
+export default function UserProfileClient({
+  userId,
+  profile,
+  sheets: initialSheets,
+  userEmail,
+  allProjects: initialAllProjects,
+  workerProjects: initialWorkerProjects,
+  localMode,
+}: {
+  userId: string;
+  profile: any;
+  sheets: any[];
+  userEmail: string;
+  allProjects: any[];
+  workerProjects: any[];
+  localMode: boolean;
+}) {
   const [sheets] = useState(initialSheets);
   const [selectedWeek, setSelectedWeek] = useState<Date | null>(null);
   const [selectedSheet, setSelectedSheet] = useState<any>(null);
   const [showEdit, setShowEdit] = useState(false);
   const [showFullSheet, setShowFullSheet] = useState(false);
-  const supabase = createClient();
   const router = useRouter();
 
   const [editName, setEditName] = useState(profile.full_name);
   const [editEmail, setEditEmail] = useState(userEmail);
   const [editPassword, setEditPassword] = useState("");
-  const [allProjects, setAllProjects] = useState<any[]>([]);
-  const [workerProjects, setWorkerProjects] = useState<any[]>([]);
+  const [allProjects] = useState<any[]>(initialAllProjects);
+  const [workerProjects, setWorkerProjects] = useState<any[]>(initialWorkerProjects);
   const [editSaving, setEditSaving] = useState(false);
   const [originalProjectIds, setOriginalProjectIds] = useState<string[]>([]);
-
-  useEffect(() => {
-    // Fetch all projects
-    supabase.from("projects").select("id,name,number,client:clients(name)").order("name").then(({data}) => setAllProjects(data||[]));
-    // Fetch worker's assigned projects from junction table
-    supabase.from("worker_projects").select("project:projects(id,name,number,client:clients(name))").eq("worker_id", userId).then(({data}) => {
-      if (data) setWorkerProjects(data.map((r: any) => r.project).filter(Boolean));
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Find sheet by calendar-selected Sunday → compare to sheet week_start (Monday)
   const findSheet = useCallback((sunday: Date) => {
@@ -81,8 +84,8 @@ export default function UserProfileClient({ userId, profile, sheets: initialShee
     setEditSaving(true);
     let err = false;
     if (editName !== profile.full_name) {
-      const r = await fetch("/api/update-profile", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({userId,full_name:editName}) });
-      if ((await r.json()).error) { toast.error("Erro no nome."); err = true; }
+      const r = await updateProfile(userId, { full_name: editName });
+      if (r.error) { toast.error(r.error || "Erro no nome."); err = true; }
     }
     if (editEmail !== userEmail || editPassword) {
       const payload: { email?: string; password?: string } = {};
@@ -96,19 +99,19 @@ export default function UserProfileClient({ userId, profile, sheets: initialShee
     if (!err) { toast.success("Guardado!"); router.refresh(); }
     setEditSaving(false); setShowEdit(false); setEditPassword("");
 
-    // Sync worker_projects assignments
-    const newIds = new Set(workerProjects.map(p => p.id));
+    // Sync worker_projects assignments (server actions: backend local / Supabase no cloud).
+    const newIds = new Set(workerProjects.map((p) => p.id));
     const oldIds = new Set(originalProjectIds);
-    // Remove unassigned
     for (const pid of Array.from(oldIds)) {
       if (!newIds.has(pid)) {
-        await supabase.from("worker_projects").delete().eq("worker_id", userId).eq("project_id", pid);
+        const r = await removeWorkerProject(userId, pid);
+        if (r.error) toast.error(r.error);
       }
     }
-    // Add new assignments
     for (const pid of Array.from(newIds)) {
       if (!oldIds.has(pid)) {
-        await supabase.from("worker_projects").insert({ worker_id: userId, project_id: pid });
+        const r = await assignWorkerProject(userId, pid);
+        if (r.error) toast.error(r.error);
       }
     }
   };
@@ -267,7 +270,7 @@ export default function UserProfileClient({ userId, profile, sheets: initialShee
         </div>
       )}
 
-      <DeleteUserButton userId={userId} userName={profile.full_name} />
+      <DeleteUserButton userId={userId} userName={profile.full_name} localMode={localMode} />
 
       {showEdit && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 overflow-y-auto py-8" onClick={() => setShowEdit(false)}>

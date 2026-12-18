@@ -1,4 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">
-  <rect width="192" height="192" rx="32" fill="#2563eb"/>
-  <text x="96" y="118" font-family="Arial,sans-serif" font-size="96" font-weight="bold" fill="white" text-anchor="middle">FS</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192" role="img" aria-label="Ledger">
+  <title>Ledger</title>
+  <rect width="192" height="192" rx="42" fill="#1a1a1a"/>
+  <g fill="none" stroke="#F1C411" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="96" cy="102" r="63" stroke-width="13.5" stroke-dasharray="102 18 102 18 84 18" transform="rotate(-110 96 102)"/>
+    <path d="M63 99 L87 126 L144 48" stroke-width="16.5"/>
+  </g>
 </svg>

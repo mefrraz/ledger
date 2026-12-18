@@ -1,16 +1,26 @@
-import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 import { createClient as createServerClient } from "@/lib/supabase/server";
 import { checkRateLimit } from "@/lib/rate-limit";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
+import { isLocalMode } from "@/lib/config";
+import { requireUser } from "@/lib/auth/session";
+import { getAuthService } from "@/lib/auth/service";
+import { getEmailService } from "@/lib/email";
+import { toHttpError } from "@/lib/backend/http";
+import { isAdminRole } from "@/lib/backend/authz";
+import { ForbiddenError, ValidationError } from "@/lib/backend/errors";
+import { getClientIp } from "@/lib/auth/config";
 
-const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço";
+const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Ledger";
 const emailAccent = process.env.NEXT_PUBLIC_EMAIL_ACCENT || process.env.NEXT_PUBLIC_BRAND_PRIMARY || "#F1C411";
 const emailButtonText = process.env.NEXT_PUBLIC_EMAIL_BUTTON_TEXT || "#1a1a1a";
 
 export async function POST(request: Request) {
-  // Rate limit: 20 invites per hour per admin
+  if (isLocalMode()) return localCreateUser(request);
+
+  // Modo cloud (legado): Supabase Admin API + Gmail.
   const ip = request.headers.get("x-forwarded-for") || "unknown";
   const rl = checkRateLimit(`create-user:${ip}`, 20, 3600_000);
   if (!rl.allowed) {
@@ -18,43 +28,25 @@ export async function POST(request: Request) {
   }
 
   try {
-    // Verify the caller is an admin
     const serverClient = await createServerClient();
-    const {
-      data: { user },
-    } = await serverClient.auth.getUser();
+    const { data: { user } } = await serverClient.auth.getUser();
+    if (!user) return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
 
-    if (!user) {
-      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
-    }
-
-    const { data: profile } = await serverClient
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-
+    const { data: profile } = await serverClient.from("profiles").select("role").eq("id", user.id).single();
     if (!profile || (profile.role !== "admin" && profile.role !== "hr")) {
       return NextResponse.json({ error: "Apenas administradores." }, { status: 403 });
     }
 
     const body = await request.json();
     const { full_name, email } = body;
-
     if (!full_name || !email) {
       return NextResponse.json({ error: "Nome e email são obrigatórios." }, { status: 400 });
     }
 
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
-
-    // Generate random temp password + invite token
+    const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
     const tempPassword = crypto.randomBytes(16).toString("hex");
     const inviteToken = crypto.randomBytes(32).toString("hex");
 
-    // Create auth user with temp password (email pre-confirmed)
     const { data: userData, error: authError } = await supabase.auth.admin.createUser({
       email,
       password: tempPassword,
@@ -63,58 +55,93 @@ export async function POST(request: Request) {
     });
 
     if (authError) {
-      // Check if user already exists
       if (authError.message?.includes("already") || authError.message?.includes("exists")) {
         return NextResponse.json({ error: "Já existe um utilizador com este email." }, { status: 400 });
       }
       return NextResponse.json({ error: authError.message }, { status: 400 });
     }
 
-    // Update profile
     if (userData.user) {
       await supabase.from("profiles").update({ full_name, email, onboarded: false }).eq("id", userData.user.id);
     }
 
-    // Store invite token
     const { error: tokenError } = await supabase.from("invite_tokens").insert({
-      email,
-      full_name,
-      token: inviteToken,
-      created_by: user.id,
+      email, full_name, token: inviteToken, created_by: user.id,
     });
-
     if (tokenError) {
       console.error("[invite-user] token insert error:", tokenError.message);
-      // Non-fatal — user is created, can resend invite later
     }
 
-    // Send invite email
     const gmailUser = process.env.GMAIL_USER;
     const gmailPass = process.env.GMAIL_APP_PASSWORD;
     if (gmailUser && gmailPass) {
       try {
-        const transporter = nodemailer.createTransport({
-          service: "gmail",
-          auth: { user: gmailUser, pass: gmailPass },
-        });
-        const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://folhas.eqx.pt";
+        const transporter = nodemailer.createTransport({ service: "gmail", auth: { user: gmailUser, pass: gmailPass } });
+        const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
         const setPasswordUrl = `${appUrl}/auth/set-password?token=${inviteToken}`;
-
         await transporter.sendMail({
           from: gmailUser,
           to: email,
           subject: `${APP_NAME} — Convite para a plataforma de folhas de serviço`,
           html: inviteEmailTemplate(full_name, setPasswordUrl),
         });
-      } catch (mailErr: any) {
-        console.error("[invite-user] email error:", mailErr?.message);
-        // Non-fatal — user can still use "esqueci password" flow
+      } catch (mailErr: unknown) {
+        console.error("[invite-user] email error:", mailErr instanceof Error ? mailErr.message : mailErr);
       }
     }
 
     return NextResponse.json({ success: true, message: "Utilizador criado e convite enviado." });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Erro interno." }, { status: 500 });
+  } catch (err: unknown) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Erro interno." }, { status: 500 });
+  }
+}
+
+async function localCreateUser(request: Request): Promise<NextResponse> {
+  try {
+    const ip = getClientIp(request.headers);
+    const rl = checkRateLimit(`create-user:${ip}`, 20, 3600_000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: "Demasiados convites. Tente novamente mais tarde.", code: "RATE_LIMITED" },
+        { status: 429, headers: { "Retry-After": String(Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1000))) } }
+      );
+    }
+
+    const user = await requireUser();
+    if (!isAdminRole(user.role)) throw new ForbiddenError("Apenas administradores.");
+    const actor = { kind: "user" as const, userId: user.id, role: user.role, email: user.email, fullName: user.fullName };
+
+    const body = (await request.json().catch(() => ({}))) as { full_name?: unknown; email?: unknown };
+    if (typeof body.full_name !== "string" || typeof body.email !== "string") {
+      throw new ValidationError("Nome e email são obrigatórios.");
+    }
+
+    const result = await getAuthService().provisionInvite(actor, {
+      email: body.email,
+      full_name: body.full_name,
+      role: "worker",
+    });
+
+    let emailSent = false;
+    try {
+      const mail = await getEmailService().sendInvite({
+        to: result.user.email,
+        fullName: result.profile.full_name,
+        token: result.token,
+      });
+      emailSent = mail.sent;
+    } catch (mailError) {
+      console.error("[invite-user] email error:", mailError instanceof Error ? mailError.message : mailError);
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: emailSent ? "Utilizador criado e convite enviado." : "Utilizador criado. O envio de email não está configurado.",
+      userId: result.user.id,
+    });
+  } catch (error) {
+    const { status, body, headers } = toHttpError(error);
+    return NextResponse.json(body, { status, headers });
   }
 }
 

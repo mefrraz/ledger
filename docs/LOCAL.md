@@ -1,0 +1,749 @@
+# Instalação self-hosted do Ledger (Docker Compose)
+
+Este guia descreve o método oficial de instalação do Ledger numa máquina ou servidor próprio, com Docker Compose. A instalação é autónoma: não usa Supabase, Vercel, n8n nem qualquer serviço cloud obrigatório.
+
+O que fica a correr:
+
+| Serviço | Imagem | Função | Dados |
+|---|---|---|---|
+| `db` | `postgres:16-alpine` | Base de dados PostgreSQL 16 | `deploy/local/data/postgres` |
+| `app` | imagem local `ledger-local` (Node 20) | Aplicação Next.js, API REST, MCP e healthcheck | `deploy/local/data/storage` |
+| `cron` | imagem local `ledger-local-cron` (Alpine) | Chamada diária a `/api/cron/notify-emails` | nenhum (efémero) |
+
+```
+Browser / API / cliente MCP
+        |
+        v
+   app :3000  --->  db :5432 (rede interna "ledger", sem porta publica)
+        |  \
+        |   +------> SMTP (notificacoes, convites, recuperacao de password)
+        |
+   cron (rede interna) ---> http://app:3000/api/cron/notify-emails
+        |
+   storage local (bind ./data/storage)
+```
+
+A aplicação é genérica e white-label. A marca Ledger é apenas o valor por omissão; ver a secção 10 (Marca).
+
+---
+
+## 1. Requisitos
+
+- Linux com Docker Engine 24 ou superior e Docker Compose v2.20 ou superior.
+- Git, `openssl`, `tar` e `curl` na máquina anfitriã.
+- Cerca de 2 GB de RAM para a operação (4 GB recomendados durante o primeiro build) e pelo menos 5 GB de disco livre.
+- Espaço em `/home` (ou outro caminho com espaço) para `deploy/local/data` e `deploy/local/backups`. O valor por omissão dos dados fica dentro do repositório, em `deploy/local/data`, que está no `.gitignore`.
+- Acesso de saída à Internet para:
+  - descarregar imagens e dependências no build;
+  - entregar emails no servidor SMTP.
+- Porta da aplicação livre (por omissão `3000/tcp`). Opcionalmente, um reverse proxy com TLS para exposição na Internet.
+- Nenhum serviço externo é obrigatório: não é necessário Supabase, Vercel, n8n, DSH, base de dados gerida ou armazenamento cloud.
+
+O utilizador que corre o Docker deve ter permissão para usar o socket do Docker (`docker ps` sem `sudo`, ou usar `sudo` nos comandos).
+
+---
+
+## 2. Portas e rede
+
+| Porta | Serviço | Escuta | Notas |
+|---|---|---|---|
+| `APP_PORT` (3000) | `app` | `${APP_BIND:-0.0.0.0}:${APP_PORT:-3000}` | Única porta publicada por omissão. Acessível na LAN em `http://IP-DO-SERVIDOR:APP_PORT`. |
+| `DB_PORT` (5433) | `db` | `127.0.0.1` (apenas se descomentar) | Desativada por omissão. O Postgres NÃO é exposto ao exterior. |
+| nenhuma | `cron` | rede interna `ledger` | Só chama a app pelo nome `app:3000`. |
+
+- Na LAN, use `http://IP-DO-SERVIDOR:APP_PORT` (por exemplo `http://192.168.1.50:3000`). Defina `APP_URL` com esse URL para que os links de email e convites fiquem corretos.
+- `APP_BIND=127.0.0.1` limita a app ao loopback; é o modo recomendado quando existe um reverse proxy com TLS à frente.
+- Para acesso à base de dados a partir do host (desenvolvimento ou diagnóstico), descomente em `deploy/local/docker-compose.yml`:
+
+  ```yaml
+  ports:
+    - "127.0.0.1:${DB_PORT:-5433}:5432"
+  ```
+
+  e defina `DB_PORT=5433` em `deploy/local/.env`. A ligação fica limitada a `127.0.0.1`.
+- Nunca publique a porta `5432` em `0.0.0.0`.
+- Se existir firewall na máquina, abra apenas a porta da app (ou 80/443 do reverse proxy). Exemplo com `ufw`: `sudo ufw allow 3000/tcp`.
+
+### Healthcheck
+
+Com a stack saudável:
+
+```bash
+curl -s http://localhost:3000/api/health
+```
+
+Resposta esperada (exemplo, 200):
+
+```json
+{"status":"ok","backend":"local","db":"ok","email":"configured","emailTransport":"smtp","timestamp":"..."}
+```
+
+- `email` pode ser `configured` ou `disabled`.
+- Se a base de dados falhar, o endpoint devolve `503`.
+- O healthcheck do contentor usa `/api/health` e, se a rota não existir (404), tenta `/auth/login` e `/`. Ver a secção 9 (Healthchecks).
+
+---
+
+## 3. Instalação passo a passo
+
+### 3.1 Obter o código
+
+```bash
+git clone https://github.com/mefrraz/ledger.git
+cd ledger
+
+# Se a versão self-hosted estiver num branch próprio, faça checkout desse branch.
+# Neste pacote: git checkout local-selfhost
+```
+
+### 3.2 Criar o ficheiro de configuração
+
+```bash
+cp deploy/local/.env.example deploy/local/.env
+chmod 600 deploy/local/.env
+
+# Gerar segredos (copie cada valor para AUTH_SECRET e CRON_SECRET)
+openssl rand -hex 32
+openssl rand -hex 32
+```
+
+Edite `deploy/local/.env` e preencha, no mínimo:
+
+| Variável | O que colocar |
+|---|---|
+| `POSTGRES_PASSWORD` | Password longa e única para o utilizador `ledger` da base de dados. |
+| `AUTH_SECRET` | Segredo com 32 ou mais caracteres (`openssl rand -hex 32`). Obrigatório. |
+| `CRON_SECRET` | Segredo com 32 ou mais caracteres (`openssl rand -hex 32`). Obrigatório para o cron. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | Dados do servidor SMTP. |
+| `EMAIL_FROM` | Remetente dos emails, por exemplo `"Ledger <no-reply@example.com>"`. |
+| `ADMIN_EMAIL` | Email do administrador que recebe notificações. |
+| `APP_URL` | URL público da app, por exemplo `http://192.168.1.50:3000` ou `https://ledger.example.com`. |
+| `INVITE_CODE` | Código de convite para registo de trabalhadores. Vazio desativa o registo público. |
+| `ADMIN_DELETE_PASSWORD` | Password para confirmar eliminação de utilizadores no painel admin. |
+
+Notas:
+
+- Se ainda não tiver SMTP, coloque `EMAIL_TRANSPORT=none` para arrancar sem email. Com `EMAIL_TRANSPORT=smtp` (valor do exemplo), `SMTP_HOST` e `EMAIL_FROM` (ou `SMTP_USER`) são obrigatórios; caso contrário a app recusa arrancar com um erro de configuração explícito.
+- `TZ=Europe/Lisbon` define o fuso horário do cron e dos logs.
+- `CRON_SCHEDULE="0 9 * * *"` agenda o cron para as 09:00 diárias. Alterar para, por exemplo, `"0 8 * * 1-5"` para dias úteis às 08:00.
+- O `deploy/local/.env` está no `.gitignore`. Nunca o adicione ao Git.
+- **Alternativa:** se preferir guardar o ficheiro na raiz do repositório como `.env`, faça `cp deploy/local/.env.example .env` e use `--env-file .env` em todos os comandos `docker compose` (em vez de `--env-file deploy/local/.env`). O `.env` da raiz também está no `.gitignore`.
+
+### 3.3 Preparar as pastas de dados
+
+```bash
+mkdir -p deploy/local/data/postgres deploy/local/data/storage
+chmod 700 deploy/local/data
+```
+
+- `deploy/local/data/postgres` é o `PGDATA` do Postgres. O contentor oficial ajusta o dono para o utilizador `postgres` no arranque.
+- `deploy/local/data/storage` é o storage da app. O contentor da app corre com o utilizador não-root `ledger` (UID `1001`, GID `1001`). Se o seu utilizador do host não for `1001`, ajuste o dono:
+
+  ```bash
+  sudo chown -R 1001:1001 deploy/local/data/storage
+  ```
+
+- O storage contém dados de negócio e ficheiros enviados. Não o coloque em pastas públicas nem o inclua no Git.
+- Para manter os dados noutro disco, substitua os binds em `deploy/local/docker-compose.yml` por caminhos absolutos com espaço (por exemplo `/home/ledger/ledger-data/postgres` e `/home/ledger/ledger-data/storage`).
+
+### 3.4 Construir e arrancar
+
+```bash
+COMPOSE="docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml"
+
+$COMPOSE up -d --build
+$COMPOSE ps
+```
+
+- O primeiro build descarrega as imagens base e as dependências npm; pode demorar alguns minutos.
+- O entrypoint da app valida `AUTH_SECRET`, resolve `DATABASE_URL` (a partir de `POSTGRES_*`, se não estiver definida), aplica `npm run db:migrate` e só depois inicia `npm start`.
+- A imagem base da app é Node 20 Alpine; a app corre como `ledger` (não-root) e expõe `PORT=3000`.
+- O `cron` só arranca depois de a app ficar saudável (`depends_on: service_healthy`).
+
+Verificar:
+
+```bash
+$COMPOSE ps                   # db, app e cron "healthy"/"running"
+$COMPOSE logs -f app          # deve mostrar migracoes e o servidor a ouvir na 3000
+curl -s http://localhost:3000/api/health
+```
+
+Forma curta equivalente (a partir da pasta `deploy/local`, onde o Compose carrega `.env` automaticamente):
+
+```bash
+cd deploy/local
+docker compose up -d --build
+docker compose ps
+```
+
+Para validar a configuração sem arrancar:
+
+```bash
+$COMPOSE config > /dev/null
+```
+
+### 3.5 Criar o primeiro administrador
+
+Com a stack saudável:
+
+```bash
+$COMPOSE run --rm \
+  -e ADMIN_EMAIL=admin@example.com \
+  -e ADMIN_PASSWORD='uma-password-forte' \
+  -e ADMIN_NAME='Administrador' \
+  app npm run create-admin
+```
+
+- O comando corre o entrypoint (migrações idempotentes) e depois `npm run create-admin`.
+- Também aceita argumentos: `... app npm run create-admin -- --email admin@example.com --password 'uma-password-forte' --name 'Administrador'`.
+- `ADMIN_ROLE` pode ser `admin` (valor por omissão) ou `hr`.
+- É idempotente: se o utilizador já existir, garante o perfil e o role sem duplicar; a password só é reescrita com `ADMIN_RESET_PASSWORD=1` (ou `--reset-password`).
+- `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`, `ADMIN_ROLE` e `ADMIN_RESET_PASSWORD` também podem ser definidos temporariamente em `deploy/local/.env`; remova `ADMIN_PASSWORD` depois de criar o admin.
+- Alternativa com o email já definido em `.env`: `$COMPOSE run --rm -e ADMIN_PASSWORD='uma-password-forte' app npm run create-admin`.
+
+Semear dados de demonstração (opcional, apenas em instalações novas ou de teste):
+
+```bash
+$COMPOSE run --rm app npm run db:seed
+```
+
+O seed local é genérico e não contém dados de pessoas reais. Não o execute sobre uma base de dados de produção com dados reais.
+
+### 3.6 Primeiro acesso
+
+1. Abra `http://localhost:3000` (ou `http://IP-DO-SERVIDOR:APP_PORT`).
+2. Inicie sessão com o administrador criado no passo 3.5.
+3. Confirme ou altere `INVITE_CODE` e partilhe-o apenas com quem deve registar-se.
+4. Crie clientes e obras no painel de RH.
+5. Envie um email de teste (ou faça `$COMPOSE exec cron /usr/local/bin/ledger-cron-run` para exercitar o cron) e confirme a receção.
+6. Se aplicável, personalize a marca (ver secção 10) e faça rebuild.
+7. Agende o backup (ver secção 8).
+
+### 3.7 Exposição na Internet (opcional, recomendado com TLS)
+
+O Compose não inclui reverse proxy nem certificados TLS. Para expor a app fora da LAN:
+
+1. Defina em `deploy/local/.env`:
+
+   ```env
+   APP_BIND=127.0.0.1
+   APP_URL=https://ledger.example.com
+   ```
+
+2. Aplique: `$COMPOSE up -d`.
+3. Configure um reverse proxy (Caddy, Nginx, Traefik, etc.) para terminar TLS em `ledger.example.com` e encaminhar para `http://127.0.0.1:3000`.
+4. Se o proxy estiver noutro contentor/host, garanta que consegue alcançar a porta publicada da app; ajuste `APP_BIND` em conformidade.
+5. Não exponha a porta da base de dados.
+
+Mantenha `APP_URL` igual ao URL público (esquema, host e porta) para evitar redirecionamentos de login e links de email errados.
+
+---
+
+## 4. Referência de variáveis
+
+O ficheiro de exemplo é `deploy/local/.env.example` (Compose) e `.env.local.example` (desenvolvimento local / modo cloud). Todos os segredos são lidos do ambiente; nenhum está no repositório.
+
+### Aplicação
+
+| Variável | Obrigatória | Por omissão | Descrição |
+|---|---|---|---|
+| `APP_PORT` | não | `3000` | Porta publicada no host. |
+| `APP_BIND` | não | `0.0.0.0` | Interface onde a porta é publicada (`127.0.0.1` para reverse proxy). |
+| `APP_URL` | recomendada | `http://localhost:3000` | URL público para links de email/convites. Também é passado como `NEXT_PUBLIC_APP_URL`. |
+| `TZ` | não | `Europe/Lisbon` | Fuso horário da app, base de dados, cron e logs. |
+| `DATA_BACKEND` | não | `local` | `local` no Compose. `supabase` apenas no modo cloud opcional. |
+| `STORAGE_DIR` | não | `/app/data/storage` | Caminho do storage dentro do contentor; o bind aponta para `deploy/local/data/storage`. |
+| `AUTH_SECRET` | sim | nenhum | Segredo de sessões com 32 ou mais caracteres. Gerar com `openssl rand -hex 32`. |
+| `PORT` | não | `3000` | Porta interna do Next.js (definida na imagem). |
+
+### Base de dados
+
+| Variável | Obrigatória | Por omissão | Descrição |
+|---|---|---|---|
+| `POSTGRES_DB` | não | `ledger` | Nome da base de dados. |
+| `POSTGRES_USER` | não | `ledger` | Utilizador do Postgres. |
+| `POSTGRES_PASSWORD` | sim | nenhum | Password do Postgres. Obrigatória no primeiro arranque. |
+| `DB_PORT` | não | `5433` | Porta local opcional (só se descomentar o mapeamento em `docker-compose.yml`). |
+| `DATABASE_URL` | não | derivada | Se definida, tem prioridade. Se vazia, o entrypoint constrói `postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/$POSTGRES_DB`. |
+
+### Email e notificações
+
+| Variável | Obrigatória | Por omissão | Descrição |
+|---|---|---|---|
+| `EMAIL_TRANSPORT` | não | `smtp` no Compose | `smtp`, `gmail`, `json`, `none` ou `auto`. |
+| `SMTP_HOST` | sim com `smtp` | nenhum | Servidor SMTP. |
+| `SMTP_PORT` | não | `587` | Porta SMTP (587 STARTTLS; 465 TLS implícito). |
+| `SMTP_SECURE` | não | `false` | `true` para TLS implícito (tipicamente 465); `false` para STARTTLS (587). |
+| `SMTP_USER` | não | nenhum | Utilizador SMTP. |
+| `SMTP_PASS` | não | nenhum | Password ou app password SMTP. |
+| `EMAIL_FROM` | sim com `smtp` (ou `SMTP_USER`) | nenhum | Remetente exibido, por exemplo `"Ledger <no-reply@example.com>"`. |
+| `ADMIN_EMAIL` | recomendada | nenhum | Destinatário das notificações de admin. |
+| `ADMIN_DIGEST` | não | `1` no Compose | `1` agrupa as notificações num único email por execução do cron. |
+| `CRON_SECRET` | sim | nenhum | Segredo do endpoint de cron; o sidecar envia `Authorization: Bearer $CRON_SECRET`. |
+| `CRON_SCHEDULE` | não | `0 9 * * *` | Agenda cron de 5 campos (minuto hora dia mês dia-semana), no fuso `TZ`. |
+| `CRON_TARGET` | não | `http://app:3000/api/cron/notify-emails` | Endpoint interno chamado pelo sidecar. |
+
+### Convites e administração
+
+| Variável | Obrigatória | Por omissão | Descrição |
+|---|---|---|---|
+| `INVITE_CODE` | não | vazio | Código para registo de trabalhadores. Vazio desativa o registo público. |
+| `ADMIN_DELETE_PASSWORD` | recomendada | vazio | Confirmação de eliminação de utilizadores no painel admin. |
+| `ADMIN_PASSWORD` | só `create-admin` | vazio | Password a definir pelo `create-admin`; remover depois. |
+| `ADMIN_NAME` | não | vazio | Nome do admin criado. |
+| `ADMIN_ROLE` | não | `admin` | `admin` ou `hr`. |
+| `ADMIN_RESET_PASSWORD` | não | `0` | `1` força a reescrita da password de um admin existente. |
+| `SEED_PASSWORD` | não | vazio | Password opcional para os utilizadores do seed. |
+
+### Marca
+
+| Variável | Por omissão | Descrição |
+|---|---|---|
+| `NEXT_PUBLIC_APP_NAME` | `Ledger` | Nome completo da aplicação. |
+| `NEXT_PUBLIC_APP_SHORT_NAME` | `Ledger` | Nome curto (PWA). |
+| `NEXT_PUBLIC_LOGO_URL` | `/ledger-logo.svg` | Logótipo horizontal. |
+| `NEXT_PUBLIC_FAVICON_URL` | `/ledger-favicon.svg` | Favicon / ícone PWA. |
+| `NEXT_PUBLIC_BRAND_PRIMARY` | `#F1C411` | Cor primária. |
+| `NEXT_PUBLIC_BRAND_DARK` | `#1a1a1a` | Cor escura. |
+| `NEXT_PUBLIC_BRAND_SOFT` | `#54595F` | Texto secundário. |
+| `NEXT_PUBLIC_BRAND_MUTED` | `#7A7A7A` | Texto discreto. |
+| `NEXT_PUBLIC_BRAND_LIGHT` | `#CFCFCF` | Linhas e bordas. |
+| `NEXT_PUBLIC_BRAND_PAGE` | `#F7F7F7` | Fundo de página. |
+| `NEXT_PUBLIC_BRAND_SUCCESS` | `#61CE70` | Sucesso. |
+| `NEXT_PUBLIC_BRAND_OLIVE` | `#98C03E` | Acento secundário. |
+| `NEXT_PUBLIC_EMAIL_ACCENT` | cor primária | Acento dos emails. |
+| `NEXT_PUBLIC_EMAIL_BUTTON_TEXT` | `#1a1a1a` | Texto do botão dos emails. |
+
+As variáveis `NEXT_PUBLIC_*` são embutidas no build do Next.js. Alterá-las exige rebuild da imagem (`$COMPOSE up -d --build`). Ver secção 10.
+
+### Backup
+
+| Variável | Obrigatória | Por omissão | Descrição |
+|---|---|---|---|
+| `BACKUP_RETENTION_DAYS` | não | `14` | Dias de retenção dos backups em `deploy/local/backups`. |
+
+---
+
+## 5. Operação do dia a dia
+
+```bash
+COMPOSE="docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml"
+
+# Estado
+$COMPOSE ps
+
+# Logs (app, db, cron)
+$COMPOSE logs -f app
+$COMPOSE logs -f cron
+$COMPOSE logs --tail=200 db
+
+# Reiniciar um servico
+$COMPOSE restart app
+
+# Parar tudo (os dados em deploy/local/data mantem-se)
+$COMPOSE down
+
+# Voltar a arrancar
+$COMPOSE up -d
+
+# Shell dentro da app (diagnostico)
+$COMPOSE exec app sh
+
+# Validar configuracao e variaveis
+$COMPOSE config > /dev/null
+```
+
+- `$COMPOSE down` não apaga `deploy/local/data` nem `deploy/local/backups`.
+- Apagar `deploy/local/data` (ou `deploy/local/data/postgres`) elimina a base de dados. Faca backup antes.
+- Não use `docker compose down -v` esperando apagar dados: os dados estão em binds, não em volumes nomeados; apagar os binds é uma operação manual e destrutiva.
+- Após atualizações, remova imagens antigas com `docker image prune` (não use `--volumes`).
+
+### Atualizar (upgrade)
+
+1. Faça um backup: `./deploy/local/backup.sh`.
+2. Obtenha a nova versão:
+
+   ```bash
+   git fetch --tags
+   git pull
+   # ou: git checkout <tag-ou-commit>
+   ```
+
+3. Reveja alterações em `deploy/local/.env.example` e no `docker-compose.yml`; acrescente ao seu `.env` as variáveis novas, se existirem.
+4. Reconstrua e aplique:
+
+   ```bash
+   $COMPOSE up -d --build
+   $COMPOSE ps
+   $COMPOSE logs -f app
+   ```
+
+   As migrações (`npm run db:migrate`) são aplicadas automaticamente pelo entrypoint antes de `npm start`.
+
+5. Confirme `/api/health`, o login e um fluxo principal (folha, validação, email).
+6. Se algo falhar, volte ao commit/tag anterior, reconstrua (`$COMPOSE up -d --build`) e, se a base de dados tiver sido migrada de forma incompatível, restaure o backup.
+
+### Rollback
+
+```bash
+git checkout <commit-ou-tag-anterior>
+$COMPOSE up -d --build
+```
+
+Se as migrações da versão nova já tiverem alterado o esquema, restaure o backup da base de dados com `deploy/local/restore.sh` (ver secção 8).
+
+---
+
+## 6. Scripts e comandos da app
+
+| Script | Comando no contentor | Descrição |
+|---|---|---|
+| `db:migrate` | `$COMPOSE run --rm app npm run db:migrate` | Aplica as migrações Drizzle. Executado automaticamente no arranque. |
+| `db:seed` | `$COMPOSE run --rm app npm run db:seed` | Semeia dados genéricos de demonstração. |
+| `create-admin` | `$COMPOSE run --rm -e ADMIN_PASSWORD='...' app npm run create-admin` | Cria ou atualiza um administrador. |
+| `db:generate` | `npm run db:generate` (desenvolvimento) | Gera novas migrações Drizzle a partir do schema. Não é necessário em produção. |
+| `build` | executado no build da imagem | `next build`. |
+| `start` | executado pelo contentor | `next start` na porta 3000. |
+
+O entrypoint (`deploy/local/entrypoint.sh`) valida `AUTH_SECRET` e `DATABASE_URL`, verifica a escrita em `STORAGE_DIR`, aplica `db:migrate` com até 10 tentativas e inicia `npm start`.
+
+---
+
+## 7. Cron e emails
+
+### Cron sidecar
+
+O serviço `cron` é uma imagem Alpine mínima com `crond` e `curl`. No arranque:
+
+1. valida `CRON_SECRET`;
+2. configura o fuso `TZ`;
+3. agenda `CRON_SCHEDULE` (por omissão `0 9 * * *`);
+4. chama `GET http://app:3000/api/cron/notify-emails` com `Authorization: Bearer $CRON_SECRET`;
+5. escreve a saída nos logs do contentor (`docker compose logs -f cron`).
+
+Com `ADMIN_DIGEST=1`, as notificações pendentes são agrupadas num único email por execução. O endpoint exige `Authorization: Bearer $CRON_SECRET` no modo local; sem segredo, devolve 401/503.
+
+Testar manualmente:
+
+```bash
+# A partir do contentor do cron (usa o segredo embutido no arranque)
+$COMPOSE exec cron /usr/local/bin/ledger-cron-run
+
+# Ou a partir do host, contra a app publicada
+curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
+  http://localhost:3000/api/cron/notify-emails
+```
+
+Se alterar `CRON_SECRET` ou `CRON_SCHEDULE`, recrie o contentor do cron:
+
+```bash
+$COMPOSE up -d --force-recreate cron
+```
+
+### SMTP
+
+- Preencha `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` e `EMAIL_FROM`.
+- Exemplos comuns: porta 587 com `SMTP_SECURE=false` (STARTTLS) ou porta 465 com `SMTP_SECURE=true` (TLS implícito).
+- Muitos fornecedores exigem uma app password em vez da password da conta.
+- Se o envio falhar, consulte `$COMPOSE logs -f app`; o healthcheck indica `email: configured` quando o transporte está configurado.
+- Para desativar emails (por exemplo, durante a instalação), use `EMAIL_TRANSPORT=none` e reinicie a app.
+
+### Recuperação de password e convites
+
+- Emails de convite, recuperação de password e notificações usam o transporte configurado.
+- O link nos emails usa `APP_URL`; se o domínio/porta estiver errado, os links ficam inválidos. Corrija `APP_URL` e recrie a app (`$COMPOSE up -d`).
+
+---
+
+## 8. Backup e restauro
+
+### O que o backup guarda
+
+`deploy/local/backup.sh` cria, em `deploy/local/backups` (permissões 700):
+
+- `ledger-db-YYYYMMDD-HHMMSS.dump`: `pg_dump` em formato custom, sem owners/ACL, verificado com `pg_restore --list`;
+- `ledger-storage-YYYYMMDD-HHMMSS.tar.gz`: arquivo do storage configurado em `STORAGE_DIR`, verificado com `tar -tzf`.
+
+Requisitos: a stack tem de estar a correr (`db` e `app`). O script lê `POSTGRES_USER`, `POSTGRES_DB`, `STORAGE_DIR` e `BACKUP_RETENTION_DAYS` de `deploy/local/.env`.
+
+```bash
+./deploy/local/backup.sh
+```
+
+A retenção por omissão é de 14 dias (`BACKUP_RETENTION_DAYS`). Os ficheiros mais antigos são removidos. O `.env` (segredos) não entra no arquivo; guarde-o separadamente num gestor de passwords.
+
+### Backup automático (cron do host)
+
+Exemplo de entrada em `crontab -e` (ajuste o caminho do repositório):
+
+```cron
+0 3 * * * cd /home/ledger/ledger && ./deploy/local/backup.sh >> deploy/local/backups/backup.log 2>&1
+```
+
+- O script carrega `deploy/local/.env`; não precisa de exportar variáveis no crontab.
+- Garanta que o utilizador do crontab consegue correr `docker compose` e escrever em `deploy/local/backups`.
+- Teste a entrada manualmente antes de confiar nela.
+- Copie regularmente os backups para fora do servidor (outro disco, NAS, armazenamento com versionamento) e proteja-os (contêm dados pessoais).
+
+### Restauro
+
+> **Atenção:** o restauro substitui a base de dados e, se indicado, o storage atuais. Faça um backup do estado atual antes de restaurar.
+
+```bash
+./deploy/local/restore.sh \
+  deploy/local/backups/ledger-db-YYYYMMDD-HHMMSS.dump \
+  deploy/local/backups/ledger-storage-YYYYMMDD-HHMMSS.tar.gz
+```
+
+O script:
+
+1. pede confirmação (`SIM`); para automação use `FORCE=1`;
+2. para `app` e `cron`;
+3. recria a base de dados e aplica `pg_restore --exit-on-error`;
+4. se fornecido, substitui o conteúdo de `deploy/local/data/storage` pelo arquivo;
+5. arranca a stack e deixa as migrações correrem.
+
+Verifique depois:
+
+```bash
+$COMPOSE ps
+curl -s http://localhost:3000/api/health
+$COMPOSE logs -f app
+```
+
+Teste o restauro periodicamente numa instalação separada. Um backup que nunca foi restaurado não é um backup validado.
+
+### Restauro manual (referência)
+
+Os comandos seguintes assumem `POSTGRES_USER=ledger` e `POSTGRES_DB=ledger`; ajuste se alterou esses valores.
+
+```bash
+$COMPOSE stop app cron
+$COMPOSE exec -T db dropdb -U ledger --if-exists --force ledger
+$COMPOSE exec -T db createdb -U ledger ledger
+$COMPOSE exec -T db pg_restore -U ledger -d ledger --no-owner --no-acl --exit-on-error \
+  < deploy/local/backups/ledger-db-YYYYMMDD-HHMMSS.dump
+
+mkdir -p deploy/local/data/storage
+find deploy/local/data/storage -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+tar -xzf deploy/local/backups/ledger-storage-YYYYMMDD-HHMMSS.tar.gz \
+  -C deploy/local/data/storage --no-same-owner
+
+$COMPOSE up -d
+```
+
+### Consistência
+
+- O `pg_dump` é consistente com a base de dados no momento da execução.
+- O `tar` do storage não é um snapshot atómico com o dump; faça backups em períodos de menor atividade e verifique os ficheiros após o restauro.
+- Para dados críticos, agende backups mais frequentes e mantenha cópias off-site.
+
+---
+
+## 9. Healthchecks e monitorização
+
+| Componente | Verificação | Onde |
+|---|---|---|
+| `db` | `pg_isready -U $POSTGRES_USER -d $POSTGRES_DB` | healthcheck do Compose |
+| `app` | `/api/health` (200 esperado; 503 se a BD falhar) | healthcheck do Compose e da imagem |
+| `cron` | arranca apenas depois de `app` saudável | `depends_on` + logs |
+
+- `$COMPOSE ps` mostra `healthy` para `db` e `app`. Se `app` estiver `unhealthy`, consulte `$COMPOSE logs app` e o healthcheck manual `curl -v http://localhost:3000/api/health`.
+- O healthcheck da app (`deploy/local/healthcheck.mjs`) chama `http://127.0.0.1:3000/api/health`; se a rota não existir (404), tenta `/auth/login` e `/`. Qualquer resposta 5xx ou falha de ligação marca o contentor como não saudável.
+- O healthcheck da imagem Docker é o mesmo script (`HEALTHCHECK` no `Dockerfile`); o Compose sobrepõe-no com a mesma verificação.
+- Para monitorização externa, use `GET /api/health` (sem autenticação). Não exponha outras rotas internas.
+- O cron não tem healthcheck HTTP; verifique `docker compose ps` (`running`) e os logs.
+
+---
+
+## 10. Marca (white-label)
+
+O repositório é entregue com a marca neutra **Ledger**:
+
+- `public/ledger-logo.svg` e `public/ledger-favicon.svg` (principais, usados por omissão);
+- `public/logo.png` e `public/favicon.png` (PNG neutros equivalentes);
+- `public/favicon.svg`, `public/icons/icon-192.svg` e `public/icons/icon-512.svg` (PWA/favicon neutros).
+
+Não existem logótipos, domínios ou dados de empresas no repositório. A marca é configurada por ambiente e por ficheiros em `public/`.
+
+### Trocar a marca
+
+1. Coloque os seus ficheiros em `public/` (recomendado) ou use URLs HTTPS acessíveis.
+2. Edite `deploy/local/.env`:
+
+   ```env
+   NEXT_PUBLIC_APP_NAME=A Minha Empresa
+   NEXT_PUBLIC_APP_SHORT_NAME=MinhaEmpresa
+   NEXT_PUBLIC_LOGO_URL=/minha-empresa-logo.svg
+   NEXT_PUBLIC_FAVICON_URL=/minha-empresa-favicon.svg
+   NEXT_PUBLIC_BRAND_PRIMARY="#0055AA"
+   # restantes NEXT_PUBLIC_BRAND_* e NEXT_PUBLIC_EMAIL_*
+   ```
+
+3. Reconstrua a imagem (as `NEXT_PUBLIC_*` são embutidas no build):
+
+   ```bash
+   $COMPOSE up -d --build
+   ```
+
+4. Limpe a cache do browser/PWA se o favicon ou o service worker antigos persistirem (recarregar com cache limpa, ou desregistar o service worker nas definições do site).
+
+Notas:
+
+- O nome e o logótipo dos emails usam `NEXT_PUBLIC_APP_NAME` / `NEXT_PUBLIC_LOGO_URL`, com fallback para `${APP_URL}/ledger-logo.svg`.
+- O logótipo deve ser legível sobre fundo claro; a cor de acento dos emails é `NEXT_PUBLIC_EMAIL_ACCENT`.
+- Não coloque o seu ficheiro `.env` no Git. Se usar um logótipo novo, pode mantê-lo em `public/` (faz parte do repositório) ou servir de um URL externo.
+- A marca predefinida é genérica: pode usar o Ledger como está ou substituir apenas nome/logótipo/cores.
+
+---
+
+## 11. Modo cloud opcional (legado)
+
+A instalação self-hosted é o método recomendado. O modo cloud com Supabase e Vercel continua disponível para quem já tenha essa infraestrutura:
+
+- Defina `DATA_BACKEND=supabase` e as variáveis `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (ver bloco comentado em `.env.local.example`).
+- O deploy pode ser feito em Vercel ou noutro host Node; o cron pode ser chamado por um agendador externo (Vercel Cron, cron-job.org, etc.) com `Authorization: Bearer $CRON_SECRET`.
+- O Compose em `deploy/local` é apenas para o modo local (`DATA_BACKEND=local`).
+- No modo cloud, o transporte Gmail (`EMAIL_TRANSPORT=gmail`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`) e as migrações em `supabase/` continuam disponíveis como referência.
+- O modo cloud não é necessário para instalar, testar ou operar o Ledger localmente.
+
+---
+
+## 12. Segurança
+
+- Gere segredos fortes (`openssl rand -hex 32`) para `AUTH_SECRET`, `CRON_SECRET` e `POSTGRES_PASSWORD`. Nunca use os placeholders do exemplo em produção.
+- `deploy/local/.env` tem permissões `600` e está no `.gitignore`. Não partilhe o ficheiro nem o inclua em backups públicos.
+- O Postgres não publica portas; só a app é exposta. Se descomentar `DB_PORT`, fica limitado a `127.0.0.1`.
+- A app corre com utilizador não-root (`ledger`, UID 1001) e sem capacidades adicionais.
+- Exponha a app na Internet apenas atrás de um reverse proxy com TLS; defina `APP_BIND=127.0.0.1` e `APP_URL=https://...`.
+- Proteja o endpoint de cron com `CRON_SECRET`; rode o segredo periodicamente (`CRON_SECRET` na app e no cron, recriando ambos).
+- Use uma app password SMTP e uma password de administrador distinta; ative `ADMIN_DELETE_PASSWORD` para eliminações.
+- Os backups contêm dados pessoais: guarde-os cifrados, com acesso restrito e cópia off-site.
+- O `.dockerignore` impede que `.env`, `data/`, backups e chaves entrem no contexto de build. A imagem não contém segredos.
+- Não passe segredos como build args; apenas as variáveis públicas de marca (`NEXT_PUBLIC_*`) são embutidas no build.
+
+---
+
+## 13. Resolução de problemas
+
+### O `docker compose config` ou o arranque falha por variáveis em falta
+
+- Confirme que criou `deploy/local/.env` a partir de `deploy/local/.env.example` e que usa `--env-file deploy/local/.env` ou está na pasta `deploy/local`.
+- Se guardou o ficheiro na raiz como `.env`, use `--env-file .env`.
+- `AUTH_SECRET` vazio ou com menos de 32 caracteres: a app recusa arrancar com uma mensagem explícita. Gere com `openssl rand -hex 32`.
+- `POSTGRES_PASSWORD` vazio: o Postgres não inicializa; defina a password antes do primeiro arranque.
+
+### A app não fica saudável (`unhealthy` / `starting`)
+
+1. `$COMPOSE logs app` e `$COMPOSE logs db`.
+2. Confirme `$COMPOSE exec db pg_isready -U ledger -d ledger`.
+3. Verifique `AUTH_SECRET`, `DATABASE_URL`/`POSTGRES_*`, permissões do storage e se as migrações correm: `$COMPOSE run --rm app npm run db:migrate`.
+4. Confirme `curl -v http://localhost:3000/api/health` e se o contentor está a ouvir na porta 3000.
+5. O `cron` pode ficar em espera enquanto a app não estiver saudável; é normal.
+
+### Erro de autenticação na base de dados
+
+- Se a base de dados já foi inicializada com uma password antiga, alterar `POSTGRES_PASSWORD` no `.env` não muda a password do utilizador existente. Opções:
+  - repor a password antiga no `.env`; ou
+  - alterar a password na base de dados com `ALTER USER`; ou
+  - em instalação nova/teste, parar a stack, remover `deploy/local/data/postgres` e arrancar de novo (destrutivo).
+- Evite chegar a este caso: defina `POSTGRES_PASSWORD` antes do primeiro `up`.
+
+### Erro de permissões no storage
+
+Sintoma: `sem permissao de escrita em /app/data/storage` ou erros ao guardar anexos.
+
+```bash
+sudo chown -R 1001:1001 deploy/local/data/storage
+$COMPOSE up -d --force-recreate app
+```
+
+O contentor da app corre com UID 1001. Verifique também que o disco não está cheio (`df -h`).
+
+### A porta 3000 já está ocupada
+
+Altere `APP_PORT` em `deploy/local/.env` (por exemplo `APP_PORT=3001`), atualize `APP_URL` se necessário e aplique `$COMPOSE up -d`. Confirme com `ss -ltnp | grep 3000`.
+
+### O build falha
+
+- Verifique a ligação à Internet e o espaço em disco (`docker system df`, `df -h`).
+- Tente sem cache: `$COMPOSE build --no-cache app`.
+- Confirme que `package.json` e `package-lock.json` estão em sincronia (o Dockerfile usa `npm ci`).
+- Se o erro for de uma dependência nativa (por exemplo `@node-rs/argon2`), confirme que está a usar a imagem `node:20-alpine` com `libc6-compat` (já incluída no Dockerfile) e que o build descarrega o binário musl correto. Se necessário, use uma base `node:20-bookworm-slim` compatível com glibc.
+- Erros de `drizzle/` ou `scripts/` em falta indicam que o branch não tem a parte local completa; confirme o checkout.
+
+### Falha nas migrações
+
+- `$COMPOSE logs app` mostra o erro; confirme `DATABASE_URL`/`POSTGRES_*` e que `db` está `healthy`.
+- Aplique manualmente: `$COMPOSE run --rm app npm run db:migrate`.
+- Se a base de dados estiver num estado inconsistente após uma migração interrompida, restaure o backup anterior.
+
+### `create-admin` falha
+
+- Confirme que a stack está saudável e migrada; o comando deve ser `$COMPOSE run --rm -e ADMIN_EMAIL=... -e ADMIN_PASSWORD='...' app npm run create-admin`.
+- O email tem de ser válido e a password não pode ser vazia.
+- Se o utilizador já existir e quiser repor a password: acrescente `-e ADMIN_RESET_PASSWORD=1` (ou `--reset-password`).
+- Para `ADMIN_ROLE`, use `admin` ou `hr`.
+
+### Emails não chegam
+
+- Confirme `EMAIL_TRANSPORT`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` e `EMAIL_FROM`.
+- Com `EMAIL_TRANSPORT=smtp`, a app exige `SMTP_HOST` e `EMAIL_FROM`/`SMTP_USER`; se faltarem, o arranque falha com erro de configuração.
+- Teste a partir do host para o servidor SMTP (porta 587/465) e verifique firewall/credenciais.
+- Veja `$COMPOSE logs -f app` e, para o resumo diário, `$COMPOSE logs -f cron`.
+- Temporariamente, use `EMAIL_TRANSPORT=none` para isolar problemas de email do resto da app.
+
+### O cron não envia notificações
+
+- Confirme `CRON_SECRET` igual no `.env` e que recriou o cron após o alterar: `$COMPOSE up -d --force-recreate cron`.
+- Teste o endpoint manualmente (secção 7); um 401 indica segredo errado; um 503/500 indica problema na app/BD.
+- Verifique `ADMIN_DIGEST`: com `1`, o cron agrupa notificações; um POST em tempo real não envia email em modo digest.
+- Confirme `TZ` e `CRON_SCHEDULE` (a agenda é no fuso indicado).
+- Veja `$COMPOSE logs cron`.
+
+### Login em loop ou links de email errados
+
+- `APP_URL` tem de corresponder ao URL real (esquema, host e porta). Por exemplo, se acede por `http://192.168.1.50:3000`, não deixe `APP_URL=http://localhost:3000`.
+- Atrás de um reverse proxy, use o URL público HTTPS e `APP_BIND=127.0.0.1`.
+- Limpe cookies antigos do domínio e repita o login.
+- Alterar `AUTH_SECRET` invalida sessões existentes; todos os utilizadores terão de iniciar sessão novamente.
+
+### Branding antigo ou favicon desatualizado
+
+- As `NEXT_PUBLIC_*` são embutidas no build: alterações exigem `$COMPOSE up -d --build`.
+- Limpe a cache do browser e, se necessário, desregiste o service worker PWA.
+- Confirme que os ficheiros referenciados existem em `public/` e que `NEXT_PUBLIC_LOGO_URL`/`NEXT_PUBLIC_FAVICON_URL` estão corretos.
+
+### `docker compose` sem permissão
+
+- Adicione o utilizador ao grupo `docker` ou execute com `sudo`. Em instalações geridas, use o utilizador definido pela equipa de infraestrutura.
+
+---
+
+## 14. Notas e limitações atuais
+
+- **Build:** a imagem usa `next start` (Node 20, `node_modules` de produção, `.next`, `public`, `drizzle/`, `scripts/`). O modo `output: standalone` não está ativado em `next.config.js`; pode ser adotado numa iteração futura para reduzir a imagem. O `next.config.js` não foi alterado por esta entrega.
+- **Scripts:** `db:migrate`, `db:seed` e `create-admin` são scripts `.mjs` puros (Node 20) e requerem apenas dependências de produção. O `db:generate` é de desenvolvimento.
+- **Modo cloud legado:** `vercel.json`, `supabase/` e o bloco cloud de `.env.local.example` mantêm-se para referência do modo cloud opcional. Podem conter referências antigas de marca/domínios da versão anterior; não são usados pelo modo local e não devem ser introduzidas novas. O antigo `deploy/vps` (backup de Supabase em VPS) foi removido por ser legado do modo cloud.
+- **Código em migração:** o refactor local (`src/**`, `drizzle/**`, `scripts/**`) está a ser concluído noutro âmbito. Nesta entrega, `src/**`, `public/`, `README.md`, `docs/`, `.env.local.example` e `deploy/local/` não têm referências à marca antiga. Podem subsistir referências antigas em `supabase/`, `mockups/`, `e2e/`, `playwright.config.ts` e no comentário de `scripts/seed.mjs` (que apenas afirma não usar dados nem marca reais); nenhum destes ficheiros é usado pelo modo local. A configuração de marca desta instalação é feita por `NEXT_PUBLIC_*` e pelos assets de `public/` descritos acima.
+- **TLS/reverse proxy:** não incluídos; a app publica HTTP na porta `APP_PORT`. Use um reverse proxy para HTTPS.
+- **Backup:** não há serviço de backup automático no Compose; use `deploy/local/backup.sh` com o cron do host. O backup não é um snapshot atómico entre BD e storage.
+- **Alta disponibilidade:** instalação de nó único (Postgres local); não há replicação nem failover.
+- **Healthcheck:** depende de `/api/health`; se a rota não existir na versão em uso, o script tenta `/auth/login` e `/`.
+- **Primeiro arranque:** a base de dados é inicializada com a `POSTGRES_PASSWORD` do primeiro arranque; alterações posteriores no `.env` não a alteram sem intervenção na BD.
+
+---
+
+## 15. Checklist pós-instalação
+
+- [ ] `deploy/local/.env` criado, com `chmod 600`, segredos fortes e `APP_URL` correto.
+- [ ] `deploy/local/data/postgres` e `deploy/local/data/storage` criados; permissões do storage ajustadas (UID 1001).
+- [ ] `$COMPOSE ps` mostra `db` e `app` saudáveis e `cron` a correr.
+- [ ] `curl -s http://localhost:3000/api/health` devolve `status: ok` e `db: ok`.
+- [ ] Administrador criado e login testado.
+- [ ] `INVITE_CODE` e `ADMIN_DELETE_PASSWORD` definidos; fluxo de convite testado.
+- [ ] SMTP testado (email de convite/recuperação ou execução manual do cron).
+- [ ] `./deploy/local/backup.sh` executado com sucesso e restauro testado numa cópia.
+- [ ] Backups agendados e cópia off-site configurada.
+- [ ] Firewall/reverse proxy revistos; `DB_PORT` não exposto.
+- [ ] Marca personalizada (se aplicável) e rebuild efetuado.

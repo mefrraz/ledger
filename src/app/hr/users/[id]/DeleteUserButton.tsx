@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 
-const CACHE_KEY = "eqx_admin_creds";
+const CACHE_KEY = "ledger_admin_creds";
 const CACHE_DURATION = 5 * 60 * 1000;
 
 function getCachedCreds(): { email: string; password: string } | null {
@@ -19,10 +19,10 @@ function getCachedCreds(): { email: string; password: string } | null {
 }
 
 function setCachedCreds(email: string, password: string) {
-  localStorage.setItem(CACHE_KEY, JSON.stringify({ email, password: password, ts: Date.now() }));
+  localStorage.setItem(CACHE_KEY, JSON.stringify({ email, password, ts: Date.now() }));
 }
 
-export default function DeleteUserButton({ userId, userName }: { userId: string; userName: string }) {
+export default function DeleteUserButton({ userId, userName, localMode }: { userId: string; userName: string; localMode: boolean }) {
   const [step, setStep] = useState<"hidden" | "warn" | "confirm">("hidden");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -30,21 +30,27 @@ export default function DeleteUserButton({ userId, userName }: { userId: string;
   const router = useRouter();
 
   useEffect(() => {
+    if (localMode) return;
     const creds = getCachedCreds();
     if (creds) { setEmail(creds.email); setPassword(creds.password); }
-  }, []);
+  }, [localMode]);
 
   const handleDelete = async () => {
-    if (!email.trim() || !password.trim()) { toast.error("Email e password obrigatórios."); return; }
+    if (localMode) {
+      if (!password.trim()) { toast.error("Password de confirmação obrigatória."); return; }
+    } else if (!email.trim() || !password.trim()) {
+      toast.error("Email e password obrigatórios.");
+      return;
+    }
     setLoading(true);
     const res = await fetch(`/api/users/${userId}`, {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: email.trim(), password }),
+      body: JSON.stringify(localMode ? { password } : { email: email.trim(), password }),
     });
     const data = await res.json();
     if (data.error) { toast.error(data.error); setLoading(false); return; }
-    setCachedCreds(email.trim(), password);
+    if (!localMode) setCachedCreds(email.trim(), password);
     toast.success("Utilizador eliminado.");
     router.push("/hr/users");
     router.refresh();
@@ -67,9 +73,18 @@ export default function DeleteUserButton({ userId, userName }: { userId: string;
       )}
       {step === "confirm" && (
         <div className="space-y-3">
-          <p className="text-xs text-brand-soft">Autentique-se como admin:</p>
-          <input type="email" value={email} onChange={e => setEmail(e.target.value)} className="input-field text-sm" placeholder="Email de admin" autoFocus />
-          <input type="password" value={password} onChange={e => setPassword(e.target.value)} className="input-field text-sm" placeholder="Password de admin" />
+          {localMode ? (
+            <>
+              <p className="text-xs text-brand-soft">Confirme com a password de eliminação de administrador (ADMIN_DELETE_PASSWORD):</p>
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="input-field text-sm" placeholder="Password de confirmação" autoFocus />
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-brand-soft">Autentique-se como admin:</p>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="input-field text-sm" placeholder="Email de admin" autoFocus />
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="input-field text-sm" placeholder="Password de admin" />
+            </>
+          )}
           <div className="flex gap-2">
             <button onClick={() => setStep("hidden")} className="btn-secondary text-xs !py-1.5 !px-3">Cancelar</button>
             <button onClick={handleDelete} disabled={loading} className="bg-red-500 text-white text-xs font-semibold px-3 py-1.5 rounded-xl hover:bg-red-600 disabled:opacity-40">{loading ? "…" : `Eliminar ${userName}`}</button>

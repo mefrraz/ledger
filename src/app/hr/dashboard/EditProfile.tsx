@@ -58,7 +58,7 @@ export default function EditProfile({ userId, fullName, company }: EditProfilePr
                 value={comp}
                 onChange={(e) => setComp(e.target.value)}
                 className="input-field"
-                placeholder="EQX, S.A."
+                placeholder="Empresa, Lda."
               />
             </div>
             <div className="flex gap-3 justify-end">

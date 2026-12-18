@@ -1,201 +1,275 @@
 <p align="center">
-  <img src="public/eqx-logo.png" alt="Ledger — Folha de Serviço" width="60%" />
+  <img src="public/ledger-logo.svg" alt="Ledger" width="360" />
 </p>
 
-> **v8.5** — 🕐 Folhas de serviço semanais · 👷 Turnos manhã/tarde · 🤖 API + MCP para IA · 🎨 White-label
+# Ledger
+
+Plataforma de gestão de folhas de serviço semanais, preparada para instalação **self-hosted**. O trabalhador preenche as horas e os trabalhos no telemóvel em minutos; o RH consulta, valida, gera documentos e exporta tudo.
+
+A aplicação é genérica e **white-label**: a marca (nome, logótipo, favicon e cores) é definida por variáveis de ambiente e ficheiros em `public/`. O repositório é entregue com a marca neutra **Ledger**, sem referências a empresas, domínios ou serviços externos.
+
+> **Método oficial de instalação:** Docker Compose. Ver o guia completo em [`docs/LOCAL.md`](docs/LOCAL.md).
 
 ---
 
-## 🎯 Porquê a Ledger
+## Self-hosted local (recomendado)
 
-As folhas de serviço semanais dos colaboradores são essenciais para o RH, mas preenchê-las e geri-las é muitas vezes manual, confuso e sem controlo. A **Ledger** nasceu para simplificar: o trabalhador preenche as horas e trabalhos no telemóvel em minutos, o RH consulta, valida e exporta tudo — com segurança e sem papel.
+A instalação local corre tudo em contentores na sua máquina ou servidor:
 
-| Funcionalidade | Ledger | Excel/Manual |
-|---|---|---|
-| Preenchimento no telemóvel | ✅ | ❌ |
-| Turnos manhã/tarde sem sobreposição | ✅ | ❌ |
-| Validação em tempo real | ✅ | ❌ |
-| Validação em massa | ✅ | ❌ |
-| Exportar Word | ✅ | ⚠️ |
-| Convites com permissões | ✅ | ❌ |
-| Aprovação de obras | ✅ | ❌ |
-| API + MCP para IA | ✅ | ❌ |
-| PWA instalável | ✅ | ❌ |
-| White-label (cores/nome/logo) | ✅ | ❌ |
+- **app**: Next.js 14 (Node 20), utilizador não-root, healthcheck em `/api/health`.
+- **db**: PostgreSQL 16, sem porta pública, dados em `deploy/local/data/postgres`.
+- **storage**: ficheiros e anexos em `deploy/local/data/storage`.
+- **cron**: sidecar Alpine (crond + curl) que chama `/api/cron/notify-emails` diariamente às 09:00, configurável por `CRON_SCHEDULE`.
+- **email**: SMTP (Nodemailer); o transporte Gmail continua disponível como opção.
 
----
+Não são necessários Supabase, Vercel, n8n nem qualquer serviço cloud.
 
-## ✨ Funcionalidades
+### Instalação rápida
 
-### 👷 Trabalhador
-| Funcionalidade | v | Descrição |
-|---|---|---|
-| 📝 Folha semanal | 1.0 | Seg–Sáb, com turnos manhã/tarde |
-| 🚫 "Não trabalhei" | 7.6 | Marca turno como não trabalhado (esbate campos) |
-| ⚠️ Validação em tempo real | 7.7 | Aviso imediato de sobreposição de turnos |
-| 📱 Cards mobile por dia | 7.9 | Agrupados por dia, menos scroll |
-| 🏗️ Seleção de obras | 7.17 | Escolhe obras, com aprovação do admin |
-| ⚙️ Definições | 1.0 | Nome, password, mudar obras |
-
-### 👔 RH / Admin
-| Funcionalidade | v | Descrição |
-|---|---|---|
-| 📊 Dashboard | 1.0 | Estatísticas, submissões, pendentes |
-| 👥 Gestão de utilizadores | 1.0 | Criar, editar, eliminar, convites |
-| 🔢 Ações em massa | 7.24 | Atribuir obra, eliminar, enviar email a vários |
-| 🎟️ Convites de acesso | 7.15 | Códigos com prazo, cores, permissões |
-| ✅ Validação em massa | 7.10 | Validar várias folhas de uma vez |
-| 🏗️ Obras e clientes | 1.0 | CRUD completo |
-| 📧 Emails | 6.31 | Templates, envio em massa, lembretes |
-| 🔑 API Keys | 8.0 | Chaves para o MCP/API |
-
-### 🤖 Integração (API + MCP)
-| Funcionalidade | v | Descrição |
-|---|---|---|
-| 🌐 API REST | 8.0 | `/api/v1` — trabalhadores, folhas, clientes, obras |
-| 🔌 Servidor MCP | 8.0 | `/api/mcp` — ferramentas tipadas para IA |
-| 🔐 API keys | 8.0 | Hash SHA-256, revogáveis, por role |
-| 🚦 Rate limiting | 8.2 | 60 pedidos/min por IP |
-
-### 🎨 White-label
-| Funcionalidade | v | Descrição |
-|---|---|---|
-| 🎨 Cores configuráveis | 8.4 | Env vars `NEXT_PUBLIC_BRAND_*` |
-| 🏷️ Nome configurável | 8.4 | Env var `NEXT_PUBLIC_APP_NAME` |
-| 🖼️ Logo | 8.5 | Horizontal na interface, quadrado no favicon |
-
----
-
-## 🚀 Quick Start
+Requisitos: Docker Engine e Docker Compose v2, Git, cerca de 2 GB de RAM e espaço em disco (por exemplo em `/home`).
 
 ```bash
 git clone https://github.com/mefrraz/ledger.git
 cd ledger
-npm install
-npm run dev        # → http://localhost:3000
+# Se a versao self-hosted estiver noutro branch: git checkout local-selfhost
+
+cp deploy/local/.env.example deploy/local/.env
+# Editar deploy/local/.env: gerar AUTH_SECRET e CRON_SECRET com "openssl rand -hex 32",
+# definir POSTGRES_PASSWORD, SMTP_*, ADMIN_EMAIL, APP_URL e restantes valores.
+
+mkdir -p deploy/local/data/postgres deploy/local/data/storage
+
+docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml up -d --build
+docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml ps
 ```
 
-Cria um ficheiro `.env.local` (ver `.env.local.example`):
-
-```env
-NEXT_PUBLIC_SUPABASE_URL=https://[project].supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=[anon public key]
-SUPABASE_SERVICE_ROLE_KEY=[service role key]
-NEXT_PUBLIC_APP_URL=https://folhas.eqx.pt
-```
+Criar o primeiro administrador (depois de a app estar saudável):
 
 ```bash
-npm test           # testes unitários
-npm run build      # build de produção
+docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml run --rm \
+  -e ADMIN_EMAIL=admin@example.com \
+  -e ADMIN_PASSWORD='uma-password-forte' \
+  app npm run create-admin
 ```
+
+Aceder em `http://localhost:3000` (ou `http://IP-DO-SERVIDOR:APP_PORT` na rede local).
+
+Os passos detalhados, portas, backup/restauro, cron, upgrade e resolução de problemas estão em [`docs/LOCAL.md`](docs/LOCAL.md).
+
+### Comandos úteis
+
+```bash
+# Estado e logs
+docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml ps
+docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml logs -f app
+
+# Backup (base de dados + storage) e restauro
+./deploy/local/backup.sh
+./deploy/local/restore.sh deploy/local/backups/ledger-db-YYYYMMDD-HHMMSS.dump \
+  deploy/local/backups/ledger-storage-YYYYMMDD-HHMMSS.tar.gz
+
+# Seed de demonstração e migrações manuais
+docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml run --rm app npm run db:seed
+docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml run --rm app npm run db:migrate
+```
+
+> O entrypoint da imagem já aplica `npm run db:migrate` antes de `npm start`.
 
 ---
 
-## 🛠️ Stack
+## Funcionalidades
+
+### Trabalhador
+
+| Funcionalidade | Descrição |
+|---|---|
+| Folha semanal | Segunda a sábado, com turnos de manhã e de tarde |
+| "Não trabalhei" | Marca o turno como não trabalhado |
+| Validação em tempo real | Aviso imediato de sobreposição de turnos |
+| Cards mobile por dia | Layout otimizado para telemóvel |
+| Seleção de obras | Escolha de obras, com aprovação do admin |
+| Definições | Nome, password e gestão de obras |
+
+### RH / Admin
+
+| Funcionalidade | Descrição |
+|---|---|
+| Dashboard | Estatísticas, submissões e pendentes |
+| Gestão de utilizadores | Criar, editar, eliminar e convidar |
+| Ações em massa | Atribuir obra, eliminar e enviar emails |
+| Convites de acesso | Códigos com prazo, permissões e obras associadas |
+| Validação em massa | Validar várias folhas de uma vez |
+| Obras e clientes | CRUD completo |
+| Emails | Templates, envio em massa e lembretes |
+| API Keys | Chaves para API REST e MCP |
+
+### Integração (API + MCP)
+
+| Funcionalidade | Descrição |
+|---|---|
+| API REST | `/api/v1` para trabalhadores, folhas, clientes, obras e validação |
+| Servidor MCP | `/api/mcp` com ferramentas tipadas para clientes MCP |
+| API keys | Hash SHA-256, revogáveis e com permissões por role |
+| Rate limiting | 60 pedidos por minuto por IP |
+
+### White-label
+
+| Funcionalidade | Descrição |
+|---|---|
+| Cores configuráveis | Variáveis `NEXT_PUBLIC_BRAND_*` e `NEXT_PUBLIC_EMAIL_*` |
+| Nome configurável | `NEXT_PUBLIC_APP_NAME` e `NEXT_PUBLIC_APP_SHORT_NAME` |
+| Logótipo e favicon | `NEXT_PUBLIC_LOGO_URL` e `NEXT_PUBLIC_FAVICON_URL` |
+| Assets neutros | `public/ledger-logo.svg` e `public/ledger-favicon.svg` por omissão |
+
+Ver a secção de marca em [`docs/LOCAL.md`](docs/LOCAL.md).
+
+---
+
+## Stack
 
 | Camada | Tecnologia |
 |---|---|
 | Frontend | Next.js 14 (App Router) + TypeScript |
 | Estilos | Tailwind CSS 3 |
-| Auth | Supabase Auth (email/password) |
-| Base de dados | Supabase PostgreSQL + RLS |
-| Deploy | Vercel (auto-deploy) |
+| Autenticação | Auth local (email/password, sessões por cookie) |
+| Base de dados | PostgreSQL 16 + Drizzle ORM |
+| Storage | Disco local (`STORAGE_DIR`) |
+| Emails | Nodemailer (SMTP; Gmail opcional) |
+| Deploy | Docker Compose (self-hosted) |
 | PWA | next-pwa (instalável no telemóvel) |
-| Emails | Nodemailer (Gmail) |
 | Testes | Vitest + Playwright |
+
+O modo cloud com Supabase e Vercel continua disponível como opção legada (`DATA_BACKEND=supabase`), documentado em [`docs/LOCAL.md`](docs/LOCAL.md). Não é necessário para a instalação local.
 
 ---
 
-## ⚙️ Arquitetura
+## Arquitetura
+
+### Self-hosted local
 
 ```
 Browser (Next.js)
-    │
-    ├── Supabase SDK ──────────► Supabase (Auth + DB + RLS)
-    │
-    ├── /api/v1/* ─────────────► API REST pública (API keys)
-    │
-    ├── /api/mcp ───────────────► Servidor MCP (streamable HTTP)
-    │
-    └── Service Worker ────────► Cache local (PWA offline)
+    |
+    |-- /api/v1/* -------------> API REST (API keys)
+    |-- /api/mcp --------------> Servidor MCP (streamable HTTP)
+    |-- /api/cron/notify-emails (cron sidecar, Authorization: Bearer)
+    |
+    |-- PostgreSQL 16 (contentor "db", rede interna, sem porta publica)
+    |-- Storage local (volume ./data/storage)
+    `-- SMTP (notificacoes e convites)
+```
+
+O cron sidecar corre na rede interna e chama a app por `http://app:3000/api/cron/notify-emails` com `Authorization: Bearer $CRON_SECRET`.
+
+### Modo cloud (opcional, legado)
+
+```
+Browser (Next.js)
+    |
+    |-- Supabase SDK ------------> Supabase (Auth + DB + RLS)
+    |-- /api/v1/* ---------------> API REST publica (API keys)
+    `-- /api/mcp ----------------> Servidor MCP (streamable HTTP)
 ```
 
 ### Integração com IA (MCP)
 
-```
-Hermes Agent ──MCP (HTTPS, API key)──▶ Servidor MCP ──service role──▶ Supabase
-   (só MCP, nunca Supabase direto)      (gatekeeper)                  (dados)
-```
-
-O Hermes (ou qualquer cliente MCP) liga-se ao `/api/mcp` com uma API key. O MCP usa o service role internamente, mas expõe só as ferramentas permitidas, com permissões por role. Ver [`docs/MCP.md`](docs/MCP.md).
+Qualquer cliente MCP liga-se a `/api/mcp` com uma API key. O servidor expõe apenas as ferramentas permitidas, com permissões por role. Ver [`docs/MCP.md`](docs/MCP.md) e [`docs/API.md`](docs/API.md).
 
 ---
 
-## 🏗️ Estrutura do Projeto
+## Desenvolvimento local
+
+```bash
+npm install
+cp .env.local.example .env.local
+# Editar .env.local (Postgres local, AUTH_SECRET, SMTP, etc.)
+npm run dev        # http://localhost:3000
+```
+
+O desenvolvimento fora do Docker precisa de um PostgreSQL acessível. Pode usar o contentor `db` do Compose: descomente a porta `127.0.0.1:${DB_PORT:-5433}:5432` em `deploy/local/docker-compose.yml` e aponte `DATABASE_URL` para `localhost:5433`.
+
+```bash
+npm test           # testes unitários (Vitest)
+npm run build      # build de produção
+npm run start      # servidor de produção
+```
+
+### Scripts
+
+| Script | Descrição |
+|---|---|
+| `npm run dev` | Servidor de desenvolvimento |
+| `npm run build` | Build de produção |
+| `npm run start` | Servidor de produção (`next start`) |
+| `npm run lint` | ESLint |
+| `npm test` | Testes unitários |
+| `npm run db:generate` | Gerar migrações Drizzle (desenvolvimento) |
+| `npm run db:migrate` | Aplicar migrações à base de dados |
+| `npm run db:seed` | Semear dados genéricos de demonstração |
+| `npm run create-admin` | Criar ou atualizar um administrador |
+
+---
+
+## Estrutura do projeto
 
 ```
 src/
 ├── app/
 │   ├── api/
-│   │   ├── v1/                    # API REST pública (trabalhadores, folhas, clientes, obras, validar, exportar)
-│   │   ├── mcp/                   # Servidor MCP (streamable HTTP)
-│   │   └── ...                    # Outras API routes (auth, emails, users)
-│   ├── auth/                      # Login, registo, reset/set password
-│   ├── hr/                        # Painel admin/RH (dashboard, users, invites, projects, clients, emails, api-keys, mcp)
-│   └── worker/                    # Área do trabalhador (dashboard, sheet, settings)
-├── components/                    # Componentes reutilizáveis (SheetForm, SheetTable, SheetMobileCards, ProjectSelector)
-├── lib/
-│   ├── brand.ts                   # Configuração da marca (white-label)
-│   ├── api-auth.ts                # Autenticação por API key
-│   ├── types.ts                   # Tipos partilhados
-│   └── utils.ts                   # Funções utilitárias (calcMinutes, validateSheet, formatName)
-└── middleware.ts                  # Proteção de rotas
-supabase/
-├── complete-schema-seed.sql       # Schema completo + seed
-└── migrations/                    # Migrações numeradas (001–019)
+│   │   ├── v1/                    # API REST publica
+│   │   ├── mcp/                   # Servidor MCP
+│   │   ├── cron/                  # Notificacoes agendadas
+│   │   └── health/                # Healthcheck (/api/health)
+│   ├── auth/                      # Login, registo, recuperacao de password
+│   ├── hr/                        # Painel admin/RH
+│   └── worker/                    # Area do trabalhador
+├── components/                    # Componentes reutilizaveis
+└── lib/
+    ├── config/                    # Configuracao validada por env
+    ├── db/                        # Schema e cliente Drizzle
+    ├── auth/                      # Sessoes e passwords (modo local)
+    ├── brand.ts                   # Configuracao da marca (white-label)
+    ├── api-auth.ts                # Autenticacao por API key
+    └── types.ts                   # Tipos partilhados
+drizzle/                           # Migracoes SQL e metadados
+scripts/                           # Migracoes, seed e criacao de admin
+deploy/local/
+├── docker-compose.yml             # Stack self-hosted (db, app, cron)
+├── cron.Dockerfile                # Imagem do sidecar de cron
+├── cron-entrypoint.sh             # Agendamento e chamada ao endpoint de cron
+├── entrypoint.sh                  # Validacao, migracoes e arranque da app
+├── healthcheck.mjs                # Healthcheck da app
+├── .env.example                   # Exemplo de configuracao local
+├── backup.sh                      # Backup (pg_dump + storage)
+└── restore.sh                     # Restauro
+Dockerfile                         # Imagem de producao da app (multi-stage)
 docs/
-├── MCP.md                         # Como ligar o Hermes (MCP)
-└── API.md                         # Referência da API REST
+├── LOCAL.md                       # Instalacao self-hosted
+├── API.md                         # Referencia da API REST
+└── MCP.md                         # Servidor MCP
 ```
 
 ---
 
-## 🧪 Testes
+## Segurança
 
-**23 testes unitários** (Vitest) + **14 testes e2e** (Playwright).
-
-```bash
-npm test                        # unitários (Vitest)
-npx playwright test             # end-to-end (Playwright)
-```
-
-| Área | Testes |
-|---|---|
-| Utilitários (`calcMinutes`, `formatMinutes`, `validateSheet`, `formatName`) | 18 |
-| Tipos (`STATUS_LABELS`, `DAY_LABELS`, `WORK_TYPE_LABELS`) | 5 |
-| E2E (login, admin, convites, fluxo do trabalhador) | 14 |
+- Nenhum segredo faz parte do repositório; `.env*` está no `.gitignore`, com exceção dos exemplos `.env.local.example` e `deploy/local/.env.example`.
+- O Postgres não é exposto fora da rede dos contentores; a app corre com utilizador não-root.
+- Gere `AUTH_SECRET`, `CRON_SECRET` e `POSTGRES_PASSWORD` antes do primeiro arranque.
+- Para exposição na Internet, coloque um reverse proxy com TLS (por exemplo Caddy, Nginx ou Traefik) à frente da porta da app e defina `APP_BIND=127.0.0.1`.
+- Guarde backups fora do servidor e proteja `deploy/local/.env`.
 
 ---
 
-## 🤝 Contribuir
+## Contribuir
 
-PRs são bem-vindos! Resumo rápido:
-1. **Escolhe uma issue** ou cria uma nova
-2. **Faz fork, clone, branch** e mexe no que quiseres
-3. **`npm run build`** tem de passar
-4. **Adiciona testes** se mexeres em lógica
-5. **Abre o PR**
+1. Abra uma issue ou descreva a alteração.
+2. Crie um branch e implemente a alteração.
+3. Garanta que `npm run build` e `npm test` passam.
+4. Abra um pull request.
 
 ---
 
-## 📜 Licença
+## Licença
 
-Desenvolvido para **EQX — eqx.pt**. Todos os direitos reservados.
-
----
-
-<p align="center">
-  <a href="https://folhas.eqx.pt">🌐 folhas.eqx.pt</a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/mefrraz/ledger">📦 GitHub</a>
-</p>
+© Ledger. Todos os direitos reservados, salvo indicação em contrário.

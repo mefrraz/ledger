@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
+import { addClient } from "@/app/hr/actions";
 
 export default function AddClientButton() {
   const [open, setOpen] = useState(false);
@@ -11,13 +11,12 @@ export default function AddClientButton() {
   const [logoUrl, setLogoUrl] = useState("");
   const [saving, setSaving] = useState(false);
   const router = useRouter();
-  const supabase = createClient();
 
   const handleSave = async () => {
     if (!name.trim()) { toast.error("Nome é obrigatório."); return; }
     setSaving(true);
-    const { error } = await supabase.from("clients").insert({ name: name.trim(), logo_url: logoUrl || null });
-    if (error) { toast.error("Erro: " + error.message); setSaving(false); return; }
+    const r = await addClient({ name: name.trim(), logo_url: logoUrl || undefined });
+    if (r.error) { toast.error(r.error); setSaving(false); return; }
     toast.success("Cliente criado!");
     setOpen(false); setName(""); setLogoUrl("");
     router.refresh();

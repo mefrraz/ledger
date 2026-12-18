@@ -2,9 +2,32 @@
 node_modules/
 .next/
 
-# Env (contains secrets)
-.env.local
-.env*.local
+# Environment (secrets). Only example files belong in Git.
+.env
+.env.*
+!.env.local.example
+!deploy/local/.env.example
+
+# Local deploy: env, data and backups
+deploy/local/.env
+deploy/local/data/
+deploy/local/backups/
+data/
+backups/
+
+# Logs, dumps and archives
+*.log
+*.dump
+*.sql.gz
+*.tar.gz
+
+# Keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+.pgpass
 
 # OS
 .DS_Store
@@ -17,10 +40,8 @@ Thumbs.db
 # TypeScript
 *.tsbuildinfo
 
-# Playwright
+# Playwright / coverage
 test-results/
 playwright-report/
 playwright/.cache/
-
-# Logos de marca específicos (ficam só localmente; produção usa URLs do Supabase Storage)
-public/eqx-logo.svg
+coverage/

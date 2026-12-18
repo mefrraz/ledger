@@ -2,8 +2,10 @@
 import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { startOfWeek, subDays, format } from "date-fns";
+import { runLocalCron } from "@/lib/cron/local";
+import { toHttpError } from "@/lib/backend/http";
 
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://folhas.eqx.pt";
+const APP_URL = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço";
 const emailAccent = process.env.NEXT_PUBLIC_EMAIL_ACCENT || process.env.NEXT_PUBLIC_BRAND_PRIMARY || "#F1C411";
 
@@ -11,6 +13,11 @@ export async function GET(request: Request) { return handleCron(request, "GET");
 export async function POST(request: Request) { return handleCron(request, "POST"); }
 
 async function handleCron(request: Request, method: string) {
+  // Modo local: Auth/backend próprios, sem Supabase nem pg_net.
+  if (process.env.DATA_BACKEND === "local") {
+    return handleLocalCron(request, method);
+  }
+
   // Vercel Cron calls with GET + x-vercel-cron header. pg_net trigger calls with POST.
   // Gate GET (public HTTP) but allow POST (server-to-server from Supabase pg_net).
   if (method === "GET") {
@@ -239,6 +246,29 @@ async function handleCron(request: Request, method: string) {
   }
 
   return NextResponse.json(results);
+}
+
+/**
+ * Modo local: exige CRON_SECRET em GET e POST (Authorization: Bearer ...).
+ * O agendamento é externo (cron do host/sidecar); ADMIN_DIGEST=1 agrupa.
+ */
+async function handleLocalCron(request: Request, method: string) {
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret) {
+    return NextResponse.json({ error: "CRON_SECRET não configurado." }, { status: 503 });
+  }
+  const authHeader = request.headers.get("authorization");
+  if (authHeader !== `Bearer ${cronSecret}`) {
+    return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
+  }
+  try {
+    const result = await runLocalCron({ method: method === "POST" ? "POST" : "GET" });
+    return NextResponse.json(result);
+  } catch (error) {
+    console.error("[cron] local error:", error);
+    const { status, body, headers } = toHttpError(error);
+    return NextResponse.json(body, { status, headers });
+  }
 }
 
 function emailTemplate(title: string, body: string, footer: string) {

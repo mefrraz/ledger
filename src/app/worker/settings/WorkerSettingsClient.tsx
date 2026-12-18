@@ -1,47 +1,62 @@
 "use client";
 
 import { useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { formatMinutes } from "@/lib/utils";
+import { updateProfile, changeOwnPassword } from "@/app/hr/actions";
 
 export default function WorkerSettingsClient({ userId, profile, totalMins, sheetsCount, projects }: { userId: string; profile: any; totalMins: number; sheetsCount: number; projects: any[] }) {
   const [name, setName] = useState(profile?.full_name || "");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
-  const supabase = createClient();
+  const router = useRouter();
 
   const handle = async () => {
     setSaving(true);
     let err = false;
+    let passwordChanged = false;
 
     if (name !== profile?.full_name) {
-      const r = await fetch("/api/update-profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId, full_name: name }) });
-      if ((await r.json()).error) { toast.error("Erro ao guardar nome."); err = true; }
+      const r = await updateProfile(userId, { full_name: name });
+      if (r.error) { toast.error(r.error); err = true; }
     }
 
-    if (password && password.length >= 6) {
-      // Usa o cliente browser — não precisa de service_role
-      const { error } = await supabase.auth.updateUser({ password });
-      if (error) { toast.error("Erro ao mudar password: " + error.message); err = true; }
+    if (password) {
+      if (!currentPassword) {
+        toast.error("Indique a password atual para a alterar.");
+        err = true;
+      } else {
+        const r = await changeOwnPassword(currentPassword, password);
+        if (r.error) {
+          toast.error(r.error);
+          err = true;
+        } else {
+          passwordChanged = true;
+        }
+      }
     }
 
-    if (!err) toast.success("Guardado!");
-    setSaving(false); setPassword("");
+    if (!err) {
+      toast.success(passwordChanged ? "Password alterada." : "Guardado!");
+      setPassword("");
+      setCurrentPassword("");
+      if (passwordChanged) router.refresh();
+    }
+    setSaving(false);
   };
 
   return (
     <div className="space-y-6">
       <h2 className="text-lg font-bold text-brand-dark">O meu perfil</h2>
 
-      {/* Stats */}
       <div className="grid grid-cols-3 gap-3">
         <div className="stat-card text-center"><span className="stat-value">{formatMinutes(totalMins)}</span><span className="stat-label">Horas totais</span></div>
         <div className="stat-card text-center"><span className="stat-value">{sheetsCount}</span><span className="stat-label">Folhas</span></div>
         <div className="stat-card text-center"><span className="stat-value">{projects.length}</span><span className="stat-label">Obras</span></div>
       </div>
 
-      {/* Projects */}
       <div className="card">
         <h4 className="text-xs font-semibold text-brand-soft tracking-wide uppercase mb-3">As minhas obras</h4>
         {projects.length > 0 ? (
@@ -58,14 +73,13 @@ export default function WorkerSettingsClient({ userId, profile, totalMins, sheet
         )}
       </div>
 
-      {/* Edit form */}
       <div className="card space-y-4">
         <h4 className="text-xs font-semibold text-brand-soft tracking-wide uppercase">Editar dados</h4>
-        <div><label className="label-field">Nome</label><input type="text" value={name} onChange={e => setName(e.target.value)} className="input-field" /></div>
-        <div><label className="label-field">Nova password (opcional)</label><input type="password" value={password} onChange={e => setPassword(e.target.value)} className="input-field" placeholder="Deixar vazio = manter" minLength={6} /></div>
+        <div><label className="label-field">Nome</label><input type="text" value={name} onChange={(e) => setName(e.target.value)} className="input-field" /></div>
+        <div><label className="label-field">Password atual (só se for alterar a password)</label><input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className="input-field" placeholder="Password atual" /></div>
+        <div><label className="label-field">Nova password (opcional)</label><input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder="Deixar vazio = manter" minLength={8} /></div>
         <button onClick={handle} disabled={saving} className="btn-primary text-sm">{saving ? "A guardar…" : "Guardar"}</button>
       </div>
-
     </div>
   );
 }

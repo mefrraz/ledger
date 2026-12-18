@@ -1,61 +1,48 @@
-import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
+import { createClient as createServiceClient } from "@supabase/supabase-js";
+import { isLocalMode } from "@/lib/config";
+import { requireUser } from "@/lib/auth/session";
+import { getAuthService } from "@/lib/auth/service";
+import { getBackend } from "@/lib/backend";
+import { toHttpError } from "@/lib/backend/http";
+import { isAdminRole } from "@/lib/backend/authz";
+import { ForbiddenError, ValidationError } from "@/lib/backend/errors";
 import { createClient as createServerClient } from "@/lib/supabase/server";
 
 export async function POST(request: Request) {
+  if (isLocalMode()) return localUpdateUser(request);
+
+  // Modo cloud (legado): Supabase Admin API.
   try {
     const serverClient = await createServerClient();
-    const {
-      data: { user },
-    } = await serverClient.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
-    }
+    const { data: { user } } = await serverClient.auth.getUser();
+    if (!user) return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
 
     const body = await request.json();
     const { userId, email, password } = body;
-
     if (!userId) return NextResponse.json({ error: "userId é obrigatório" }, { status: 400 });
 
-    // Allow self-update (e.g. worker changing own password) OR admin
     if (user.id !== userId) {
-      const { data: profile } = await serverClient
-        .from("profiles")
-        .select("role")
-        .eq("id", user.id)
-        .single();
-
+      const { data: profile } = await serverClient.from("profiles").select("role").eq("id", user.id).single();
       if (!profile || (profile.role !== "admin" && profile.role !== "hr")) {
         return NextResponse.json({ error: "Apenas administradores." }, { status: 403 });
       }
     }
 
-    // Only update email if it changed AND is not empty (email change requires admin)
     const hasEmail = email && typeof email === "string" && email.includes("@");
     const hasPassword = password && typeof password === "string" && password.length >= 6;
-
     if (!hasEmail && !hasPassword) {
       return NextResponse.json({ success: true, skipped: true });
     }
 
-    // Email change only allowed for admins
     if (hasEmail && user.id !== userId) {
-      const { data: profile } = await serverClient
-        .from("profiles")
-        .select("role")
-        .eq("id", user.id)
-        .single();
+      const { data: profile } = await serverClient.from("profiles").select("role").eq("id", user.id).single();
       if (!profile || (profile.role !== "admin" && profile.role !== "hr")) {
         return NextResponse.json({ error: "Apenas administradores podem mudar emails." }, { status: 403 });
       }
     }
 
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
-
+    const supabase = createServiceClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
     const updateData: { email?: string; password?: string } = {};
     if (hasEmail) updateData.email = email;
     if (hasPassword) updateData.password = password;
@@ -67,10 +54,53 @@ export async function POST(request: Request) {
       }
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
-
     return NextResponse.json({ success: true });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("update-user error:", err);
-    return NextResponse.json({ error: err?.message || "Erro interno" }, { status: 500 });
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Erro interno" }, { status: 500 });
+  }
+}
+
+async function localUpdateUser(request: Request): Promise<NextResponse> {
+  try {
+    const user = await requireUser();
+    const actor = { kind: "user" as const, userId: user.id, role: user.role, email: user.email, fullName: user.fullName };
+    const body = (await request.json().catch(() => ({}))) as {
+      userId?: unknown;
+      email?: unknown;
+      password?: unknown;
+      currentPassword?: unknown;
+    };
+    const userId = typeof body.userId === "string" ? body.userId : "";
+    if (!userId) throw new ValidationError("userId é obrigatório.");
+    const email = typeof body.email === "string" && body.email.trim() ? body.email.trim() : undefined;
+    const password = typeof body.password === "string" && body.password ? body.password : undefined;
+    const currentPassword = typeof body.currentPassword === "string" ? body.currentPassword : undefined;
+
+    if (!email && !password) return NextResponse.json({ success: true, skipped: true });
+
+    if (userId !== user.id && !isAdminRole(user.role)) {
+      throw new ForbiddenError("Apenas administradores.");
+    }
+
+    const backend = getBackend();
+    if (email) {
+      if (userId !== user.id && !isAdminRole(user.role)) throw new ForbiddenError("Apenas administradores podem mudar emails.");
+      await backend.updateProfile(actor, userId, { email });
+    }
+    if (password) {
+      if (isAdminRole(user.role)) {
+        await backend.adminSetPassword(actor, userId, password);
+      } else if (userId === user.id) {
+        if (!currentPassword) throw new ValidationError("Indique currentPassword para alterar a própria password.");
+        await getAuthService().changeOwnPassword({ userId: user.id, currentPassword, newPassword: password });
+      } else {
+        throw new ForbiddenError("Apenas administradores.");
+      }
+    }
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    const { status, body, headers } = toHttpError(error);
+    return NextResponse.json(body, { status, headers });
   }
 }

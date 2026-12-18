@@ -1,0 +1,411 @@
+/**
+ * Serviço de administração de colaboradores (contas worker) usado pela API
+ * REST admin do modo local. Reutiliza o backend local, o AuthService e o
+ * serviço de email; não acede diretamente à BD.
+ *
+ * Regras do contrato:
+ * - `profiles.external_ref` é o identificador externo único (ex.: eqx_id);
+ * - o email pode ser diferente do identificador externo;
+ * - a criação passa por `provisionInvite` (conta worker + convite de uso único);
+ * - os tokens/URLs só são devolvidos ao chamador admin em `invite.url`/`url`
+ *   e nunca são registados em logs.
+ */
+import { getBackend } from "@/lib/backend";
+import type { Backend, ListProfilesFilter, ProfileDTO, UpdateProfilePatch } from "@/lib/backend/types";
+import { requireAdmin, type Actor } from "@/lib/backend/authz";
+import { ConflictError, NotFoundError, ValidationError } from "@/lib/backend/errors";
+import { normalizeEmail, requireString, requireUuid } from "@/lib/backend/validation";
+import { getAuthService, type AuthService } from "@/lib/auth/service";
+import { getConfig, type AppConfig } from "@/lib/config";
+import { getEmailService, type EmailService } from "@/lib/email";
+import type { UserRole } from "@/lib/types";
+
+export interface EmployeeProject {
+  id: string;
+  name: string;
+  client_id: string | null;
+  client_name: string | null;
+}
+
+export interface EmployeeView {
+  id: string;
+  full_name: string;
+  email: string | null;
+  role: UserRole;
+  external_ref: string | null;
+  company: string | null;
+  disabled: boolean;
+  created_at: Date | null;
+  projects?: EmployeeProject[];
+}
+
+export interface InviteDelivery {
+  sent: boolean;
+  url: string | null;
+  error?: string;
+}
+
+export interface EmployeeListQuery {
+  filter?: ListProfilesFilter;
+  externalRef?: string;
+  email?: string;
+  includeProjects?: boolean;
+}
+
+export interface CreateEmployeeInput {
+  full_name?: unknown;
+  email?: unknown;
+  external_ref?: unknown;
+  project_ids?: unknown;
+  role?: unknown;
+}
+
+export interface UpdateEmployeeInput {
+  email?: unknown;
+  disabled?: unknown;
+  external_ref?: unknown;
+  role?: unknown;
+}
+
+export interface SetProjectsInput {
+  project_ids?: unknown;
+}
+
+export interface EmployeeAdminService {
+  list(actor: Actor, query?: EmployeeListQuery): Promise<EmployeeView[]>;
+  getByExternalRef(
+    actor: Actor,
+    externalRef: string,
+    options?: { includeProjects?: boolean }
+  ): Promise<EmployeeView | null>;
+  getById(actor: Actor, id: string, options?: { includeProjects?: boolean }): Promise<EmployeeView>;
+  create(actor: Actor, input: CreateEmployeeInput): Promise<{ employee: EmployeeView; invite: InviteDelivery }>;
+  update(actor: Actor, id: string, input: UpdateEmployeeInput): Promise<{ employee: EmployeeView }>;
+  resendInvite(actor: Actor, id: string): Promise<InviteDelivery>;
+  resetPassword(actor: Actor, id: string): Promise<InviteDelivery>;
+  inviteLink(actor: Actor, id: string): Promise<{ url: string }>;
+  setProjects(actor: Actor, id: string, input: SetProjectsInput): Promise<{ projects: EmployeeProject[] }>;
+}
+
+export interface EmployeeAdminDeps {
+  backend: Backend;
+  auth: AuthService;
+  email: EmailService;
+  config: AppConfig;
+}
+
+type InviteKind = "invite" | "resend" | "reset";
+
+function sortProjects(projects: EmployeeProject[]): EmployeeProject[] {
+  return [...projects].sort((a, b) => a.name.localeCompare(b.name, "pt"));
+}
+
+function toEmployee(profile: ProfileDTO, projects?: EmployeeProject[]): EmployeeView {
+  const view: EmployeeView = {
+    id: profile.id,
+    full_name: profile.full_name,
+    email: profile.email,
+    role: profile.role,
+    external_ref: profile.external_ref,
+    company: profile.company,
+    disabled: profile.disabled ?? false,
+    created_at: profile.created_at,
+  };
+  if (projects !== undefined) view.projects = projects;
+  return view;
+}
+
+export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdminService {
+  const { backend, auth, email, config } = deps;
+
+  function inviteUrl(token: string): string {
+    return `${config.appUrl}/auth/set-password?token=${encodeURIComponent(token)}`;
+  }
+
+  function resetUrl(token: string): string {
+    return `${config.appUrl}/auth/reset-password?token=${encodeURIComponent(token)}`;
+  }
+
+  async function deliverInvite(args: {
+    kind: InviteKind;
+    token: string;
+    to: string;
+    fullName: string;
+  }): Promise<InviteDelivery> {
+    const url = args.kind === "reset" ? resetUrl(args.token) : inviteUrl(args.token);
+    try {
+      const mail =
+        args.kind === "reset"
+          ? await email.sendPasswordReset({ to: args.to, fullName: args.fullName, token: args.token })
+          : args.kind === "resend"
+            ? await email.sendResendInvite({ to: args.to, fullName: args.fullName, token: args.token })
+            : await email.sendInvite({ to: args.to, fullName: args.fullName, token: args.token });
+      if (mail.sent) return { sent: true, url };
+      const reason = mail.reason && mail.reason.trim() ? mail.reason.trim() : "Email não configurado.";
+      return { sent: false, url, error: reason };
+    } catch (error) {
+      // Nunca registar o token nem o URL; apenas a mensagem de erro do envio.
+      console.error(
+        `[employees-admin] falha ao enviar email (${args.kind}):`,
+        error instanceof Error ? error.message : "erro"
+      );
+      return { sent: false, url, error: "Falha ao enviar email. Use o link para copiar." };
+    }
+  }
+
+  async function loadProfile(actor: Actor, id: string): Promise<ProfileDTO> {
+    try {
+      return await backend.getProfile(actor, id);
+    } catch (error) {
+      if (error instanceof NotFoundError) throw new NotFoundError("Trabalhador não encontrado.");
+      throw error;
+    }
+  }
+
+  async function loadProjectsMap(actor: Actor): Promise<Map<string, EmployeeProject>> {
+    const projects = await backend.listProjects(actor, { include_client: true });
+    const map = new Map<string, EmployeeProject>();
+    for (const project of projects) {
+      map.set(project.id, {
+        id: project.id,
+        name: project.name,
+        client_id: project.client_id,
+        client_name: project.client?.name ?? null,
+      });
+    }
+    return map;
+  }
+
+  async function loadProjectsForWorkers(
+    actor: Actor,
+    workerIds: string[]
+  ): Promise<Map<string, EmployeeProject[]>> {
+    const result = new Map<string, EmployeeProject[]>();
+    if (workerIds.length === 0) return result;
+    const [projectsMap, assignments] = await Promise.all([
+      loadProjectsMap(actor),
+      backend.listWorkerProjects(actor, { include_project: false }),
+    ]);
+    const wanted = new Set(workerIds);
+    for (const assignment of assignments) {
+      if (!wanted.has(assignment.worker_id)) continue;
+      const project = projectsMap.get(assignment.project_id);
+      if (!project) continue;
+      const list = result.get(assignment.worker_id) ?? [];
+      list.push(project);
+      result.set(assignment.worker_id, list);
+    }
+    result.forEach((list, workerId) => {
+      result.set(workerId, sortProjects(list));
+    });
+    return result;
+  }
+
+  return {
+    async list(actor, query = {}) {
+      const profiles = await backend.listProfiles(actor, query.filter ?? {});
+      const externalRef = (query.externalRef ?? "").trim();
+      const emailFilter = (query.email ?? "").trim().toLowerCase();
+      let filtered = profiles;
+      if (externalRef) filtered = filtered.filter((p) => p.external_ref === externalRef);
+      if (emailFilter) filtered = filtered.filter((p) => (p.email ?? "").toLowerCase() === emailFilter);
+      const projectsByWorker = query.includeProjects
+        ? await loadProjectsForWorkers(
+            actor,
+            filtered.map((p) => p.id)
+          )
+        : null;
+      return filtered.map((profile) =>
+        toEmployee(profile, query.includeProjects ? projectsByWorker?.get(profile.id) ?? [] : undefined)
+      );
+    },
+
+    async getByExternalRef(actor, externalRef, options = {}) {
+      const employees = await this.list(actor, {
+        externalRef,
+        includeProjects: options.includeProjects,
+      });
+      return employees[0] ?? null;
+    },
+
+    async getById(actor, id, options = {}) {
+      const profile = await loadProfile(actor, id);
+      if (!options.includeProjects) return toEmployee(profile);
+      const projects = (await loadProjectsForWorkers(actor, [profile.id])).get(profile.id) ?? [];
+      return toEmployee(profile, projects);
+    },
+
+    async create(actor, input) {
+      requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
+      const body = input as Record<string, unknown>;
+      const fullName = requireString(body.full_name, "full_name", { max: 200 });
+      const emailValue = normalizeEmail(body.email);
+      const externalRef = requireString(body.external_ref, "external_ref", { max: 200 });
+      if (body.role !== undefined && body.role !== "worker") {
+        throw new ValidationError("Role inválido: este endpoint cria apenas contas worker.");
+      }
+
+      const projectIds: string[] = [];
+      if (body.project_ids !== undefined && body.project_ids !== null) {
+        if (!Array.isArray(body.project_ids)) {
+          throw new ValidationError("Campo project_ids inválido (lista de UUIDs esperada).");
+        }
+        for (const raw of body.project_ids) {
+          const projectId = requireUuid(raw, "project_ids[]");
+          if (!projectIds.includes(projectId)) projectIds.push(projectId);
+        }
+      }
+
+      const result = await auth.provisionInvite(actor, {
+        email: emailValue,
+        full_name: fullName,
+        role: "worker",
+        external_ref: externalRef,
+        project_ids: projectIds,
+        reuse_existing: false,
+      });
+      const delivery = await deliverInvite({
+        kind: "invite",
+        token: result.token,
+        to: result.user.email,
+        fullName: result.profile.full_name,
+      });
+      const projectsMap = await loadProjectsMap(actor);
+      const projects = sortProjects(
+        projectIds
+          .map((projectId) => projectsMap.get(projectId))
+          .filter((project): project is EmployeeProject => Boolean(project))
+      );
+      const employee = toEmployee(
+        { ...result.profile, disabled: result.user.disabled },
+        projects
+      );
+      return { employee, invite: delivery };
+    },
+
+    async update(actor, id, input) {
+      requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
+      const existing = await loadProfile(actor, id);
+      const body = input as Record<string, unknown>;
+      if (body.role !== undefined && body.role !== existing.role) {
+        throw new ValidationError("Role não pode ser alterado por este endpoint.");
+      }
+
+      const patch: UpdateProfilePatch = {};
+      if (body.email !== undefined) {
+        patch.email = normalizeEmail(body.email);
+      }
+      if (body.external_ref !== undefined) {
+        if (typeof body.external_ref !== "string" || !body.external_ref.trim()) {
+          throw new ValidationError("Campo external_ref obrigatório e não pode ser vazio.");
+        }
+        patch.external_ref = requireString(body.external_ref, "external_ref", { max: 200 });
+      }
+      if (body.disabled !== undefined) {
+        if (typeof body.disabled !== "boolean") {
+          throw new ValidationError("Campo disabled inválido (booleano esperado).");
+        }
+        patch.disabled = body.disabled;
+      }
+      if (Object.keys(patch).length === 0) {
+        throw new ValidationError("Nada para atualizar.");
+      }
+
+      const updated = await backend.updateProfile(actor, id, patch);
+      const projects = (await loadProjectsForWorkers(actor, [id])).get(id) ?? [];
+      return {
+        employee: toEmployee(
+          { ...updated, disabled: updated.disabled ?? patch.disabled ?? existing.disabled ?? false },
+          projects
+        ),
+      };
+    },
+
+    async resendInvite(actor, id) {
+      requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
+      const profile = await loadProfile(actor, id);
+      if (profile.disabled) {
+        throw new ConflictError("Conta desativada. Reative o utilizador antes de reenviar.");
+      }
+      if (profile.onboarded) {
+        const reset = await auth.createPasswordResetForUser(actor, id);
+        return deliverInvite({
+          kind: "reset",
+          token: reset.token,
+          to: reset.user.email,
+          fullName: reset.profile.full_name,
+        });
+      }
+      const resent = await auth.resendInvite(actor, id);
+      return deliverInvite({
+        kind: "resend",
+        token: resent.token,
+        to: resent.user.email,
+        fullName: resent.profile.full_name,
+      });
+    },
+
+    async resetPassword(actor, id) {
+      requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
+      const profile = await loadProfile(actor, id);
+      if (profile.disabled) {
+        throw new ConflictError("Conta desativada. Reative o utilizador antes de redefinir a password.");
+      }
+      if (!profile.onboarded) {
+        throw new ConflictError("Conta ainda não ativada. Use o reenvio de convite.");
+      }
+      const reset = await auth.createPasswordResetForUser(actor, id);
+      return deliverInvite({
+        kind: "reset",
+        token: reset.token,
+        to: reset.user.email,
+        fullName: reset.profile.full_name,
+      });
+    },
+
+    async inviteLink(actor, id) {
+      requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
+      const profile = await loadProfile(actor, id);
+      if (profile.disabled) {
+        throw new ConflictError("Conta desativada. Reative o utilizador antes de gerar o link.");
+      }
+      if (profile.onboarded) {
+        const reset = await auth.createPasswordResetForUser(actor, id);
+        return { url: resetUrl(reset.token) };
+      }
+      const resent = await auth.resendInvite(actor, id);
+      return { url: inviteUrl(resent.token) };
+    },
+
+    async setProjects(actor, id, input) {
+      requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
+      const body = input as Record<string, unknown>;
+      if (!Array.isArray(body.project_ids)) {
+        throw new ValidationError("Campo project_ids obrigatório (lista de IDs).");
+      }
+      const projectIds: string[] = [];
+      for (const raw of body.project_ids) {
+        const projectId = requireUuid(raw, "project_ids[]");
+        if (!projectIds.includes(projectId)) projectIds.push(projectId);
+      }
+      const assignments = await backend.setWorkerProjects(actor, id, projectIds);
+      const projectsMap = await loadProjectsMap(actor);
+      const projects = sortProjects(
+        assignments
+          .map((assignment) => projectsMap.get(assignment.project_id))
+          .filter((project): project is EmployeeProject => Boolean(project))
+      );
+      return { projects };
+    },
+  };
+}
+
+/** Instância ligada à BD/config do pedido (modo local). */
+export function getEmployeeAdminService(): EmployeeAdminService {
+  return createEmployeeAdminService({
+    backend: getBackend(),
+    auth: getAuthService(),
+    email: getEmailService(),
+    config: getConfig(),
+  });
+}

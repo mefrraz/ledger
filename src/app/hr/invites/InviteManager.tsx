@@ -64,7 +64,7 @@ export default function InviteManager({ invites, projects }: { invites: Invite[]
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="label-field">Código</label>
-            <input type="text" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} className="input-field" placeholder="EX: EQX2025" />
+            <input type="text" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} className="input-field" placeholder="EX: ABCD2345" />
           </div>
           <div>
             <label className="label-field">Etiqueta (opcional)</label>

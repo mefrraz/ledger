@@ -65,3 +65,13 @@ export const WORK_TYPE_LABELS: Record<string, string> = {
   preventive_maintenance: "Manutenção preventiva",
   corrective_maintenance: "Manutenção corretiva",
 };
+
+// ── Local mode / auth / backend domain types ──
+
+export type UserRole = "worker" | "admin" | "hr";
+export type SheetStatus = "draft" | "submitted" | "reviewed";
+export type AssignmentStatus = "pending" | "approved";
+export type ApiKeyRole = "read" | "admin";
+export type EmailLogType = "reminder" | "stats" | "reminder_friday";
+export type DayKey = WorkEntry["day"];
+export type ShiftKey = WorkEntry["shift"];

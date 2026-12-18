@@ -1,12 +1,41 @@
 "use server";
 
-import { createClient } from "@/lib/supabase/server";
-import { createClient as createServiceClient } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
-import crypto from "crypto";
+import { createClient } from "@/lib/supabase/server";
+import { createClient as createSupabaseClient } from "@supabase/supabase-js";
+import { getAuthService, requireActor, requireUser } from "@/lib/auth";
+import { getBackend } from "@/lib/backend";
+import { toBackendError } from "@/lib/backend/errors";
+import type { Actor } from "@/lib/backend/authz";
+import { isLocalMode } from "@/lib/config";
+import { runLocalCron } from "@/lib/cron/local";
+
+export interface ActionResult {
+  success?: boolean;
+  error?: string;
+  count?: number;
+  key?: string;
+  skipped?: boolean;
+}
+
+async function localAction(fn: (actor: Actor) => Promise<ActionResult>): Promise<ActionResult> {
+  try {
+    const actor = await requireActor();
+    return await fn(actor);
+  } catch (error) {
+    return { error: toBackendError(error).message };
+  }
+}
 
 // ── Sheet actions ──
-export async function markAsReviewed(sheetId: string) {
+export async function markAsReviewed(sheetId: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().validateWorkSheet(actor, sheetId);
+      revalidatePath("/hr", "layout");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase.from("work_sheets").update({ status: "reviewed" }).eq("id", sheetId);
   if (error) return { error: error.message };
@@ -14,8 +43,15 @@ export async function markAsReviewed(sheetId: string) {
   return { success: true };
 }
 
-export async function markManyAsReviewed(sheetIds: string[]) {
+export async function markManyAsReviewed(sheetIds: string[]): Promise<ActionResult> {
   if (!sheetIds?.length) return { error: "Nenhuma folha selecionada." };
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      const result = await getBackend().validateWorkSheets(actor, sheetIds);
+      revalidatePath("/hr", "layout");
+      return { success: true, count: result.count };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase
     .from("work_sheets")
@@ -27,7 +63,14 @@ export async function markManyAsReviewed(sheetIds: string[]) {
   return { success: true, count: sheetIds.length };
 }
 
-export async function updateProfile(userId: string, data: { full_name?: string; company?: string }) {
+export async function updateProfile(userId: string, data: { full_name?: string; company?: string }): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().updateProfile(actor, userId, data);
+      revalidatePath("/hr", "layout");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase.from("profiles").update(data).eq("id", userId);
   if (error) return { error: error.message };
@@ -35,10 +78,26 @@ export async function updateProfile(userId: string, data: { full_name?: string; 
   return { success: true };
 }
 
-export async function adminUpdateUser(userId: string, data: { email?: string; password?: string }) {
+export async function adminUpdateUser(userId: string, data: { email?: string; password?: string }): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      const backend = getBackend();
+      const email = data.email?.trim();
+      const password = data.password;
+      if (!email && !password) return { success: true, skipped: true };
+      if (password && password.length < 8) {
+        return { error: "A password deve ter pelo menos 8 caracteres." };
+      }
+      if (email) await backend.updateProfile(actor, userId, { email });
+      if (password) await backend.adminSetPassword(actor, userId, password);
+      revalidatePath("/hr", "layout");
+      return { success: true };
+    });
+  }
+
   console.log("[adminUpdateUser] CALLED", { userId, hasEmail: !!data.email, hasPassword: !!data.password, passwordLen: data.password?.length });
 
-  // Verify caller is admin
+  // Modo cloud (legado): Supabase Admin API.
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { error: "Não autenticado." };
@@ -54,25 +113,17 @@ export async function adminUpdateUser(userId: string, data: { email?: string; pa
   }
 
   const updateData: Record<string, string> = {};
-  if (data.email) { updateData.email = data.email; console.log("[adminUpdateUser] updating email to:", data.email); }
-  if (data.password && data.password.length >= 6) { updateData.password = data.password; console.log("[adminUpdateUser] updating password (len=" + data.password.length + ")"); }
+  if (data.email) { updateData.email = data.email; }
+  if (data.password && data.password.length >= 6) { updateData.password = data.password; }
 
   if (Object.keys(updateData).length === 0) {
-    console.warn("[adminUpdateUser] nothing to update");
     return { success: true, skipped: true };
   }
-
-  console.log("[adminUpdateUser] calling Supabase Admin API", { userId, keys: Object.keys(updateData) });
 
   try {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
     const apiUrl = `${supabaseUrl}/auth/v1/admin/users/${userId}`;
-    
-    // Always include email_confirm to prevent issues
     const body = { ...updateData, email_confirm: true };
-    
-    console.log("[adminUpdateUser] PUT", apiUrl, "body keys:", Object.keys(body));
-    
     const response = await fetch(apiUrl, {
       method: "PUT",
       headers: {
@@ -82,28 +133,63 @@ export async function adminUpdateUser(userId: string, data: { email?: string; pa
       },
       body: JSON.stringify(body),
     });
-
     const rawText = await response.text();
-    let result: any = null;
+    let result: { msg?: string; message?: string } | null = null;
     try { result = JSON.parse(rawText); } catch { /* not JSON */ }
-    console.log("[adminUpdateUser] HTTP", response.status, "raw:", rawText.substring(0, 200));
-
     if (!response.ok) {
       return { error: `HTTP ${response.status}: ${result?.msg || result?.message || response.statusText}` };
     }
-
-    console.log("[adminUpdateUser] SUCCESS", result);
-  } catch (caught: any) {
-    console.error("[adminUpdateUser] FETCH EXCEPTION", { message: caught?.message, name: caught?.name });
-    return { error: "Erro de rede: " + (caught?.message || String(caught)) };
+  } catch (caught: unknown) {
+    const message = caught instanceof Error ? caught.message : String(caught);
+    console.error("[adminUpdateUser] FETCH EXCEPTION", { message });
+    return { error: "Erro de rede: " + message };
   }
 
   revalidatePath("/hr", "layout");
   return { success: true };
 }
 
+/** Altera a password do próprio utilizador (exige a password atual). */
+export async function changeOwnPassword(currentPassword: string, newPassword: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    try {
+      const user = await requireUser();
+      await getAuthService().changeOwnPassword({ userId: user.id, currentPassword, newPassword });
+      return { success: true };
+    } catch (error) {
+      return { error: toBackendError(error).message };
+    }
+  }
+
+  // Modo cloud (legado): reautentica com a password atual e atualiza.
+  try {
+    const supabase = await createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user?.email) return { error: "Não autenticado." };
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!url || !anonKey) return { error: "Configuração Supabase em falta." };
+    const anon = createSupabaseClient(url, anonKey);
+    const { error: reauthError } = await anon.auth.signInWithPassword({ email: user.email, password: currentPassword });
+    if (reauthError) return { error: "Password atual incorreta." };
+    if (typeof newPassword !== "string" || newPassword.length < 6) return { error: "Mínimo 6 caracteres." };
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) return { error: error.message };
+    return { success: true };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Erro ao alterar password." };
+  }
+}
+
 // ── Client actions ──
-export async function addClient(clientData: { name: string; logo_url?: string }) {
+export async function addClient(clientData: { name: string; logo_url?: string }): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().createClient(actor, { name: clientData.name, logo_url: clientData.logo_url ?? null });
+      revalidatePath("/hr/clients");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase.from("clients").insert(clientData);
   if (error) return { error: error.message };
@@ -111,7 +197,14 @@ export async function addClient(clientData: { name: string; logo_url?: string })
   return { success: true };
 }
 
-export async function updateClient(id: string, data: { name?: string; logo_url?: string }) {
+export async function updateClient(id: string, data: { name?: string; logo_url?: string | null }): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().updateClient(actor, id, data);
+      revalidatePath("/hr/clients", "layout");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase.from("clients").update(data).eq("id", id);
   if (error) return { error: error.message };
@@ -119,9 +212,15 @@ export async function updateClient(id: string, data: { name?: string; logo_url?:
   return { success: true };
 }
 
-export async function deleteClient(id: string) {
+export async function deleteClient(id: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().deleteClient(actor, id);
+      revalidatePath("/hr/clients", "layout");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
-  // Obras deste cliente ficam sem cliente associado (não são apagadas)
   await supabase.from("projects").update({ client_id: null }).eq("client_id", id);
   const { error } = await supabase.from("clients").delete().eq("id", id);
   if (error) return { error: error.message };
@@ -130,7 +229,19 @@ export async function deleteClient(id: string) {
 }
 
 // ── Project actions ──
-export async function addProject(data: { name: string; number?: string; client_id?: string; location?: string }) {
+export async function addProject(data: { name: string; number?: string; client_id?: string; location?: string }): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().createProject(actor, {
+        name: data.name,
+        number: data.number ?? null,
+        client_id: data.client_id ?? null,
+        location: data.location ?? null,
+      });
+      revalidatePath("/hr/projects");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase.from("projects").insert(data);
   if (error) return { error: error.message };
@@ -138,7 +249,14 @@ export async function addProject(data: { name: string; number?: string; client_i
   return { success: true };
 }
 
-export async function updateProject(id: string, data: { name?: string; number?: string; client_id?: string | null; location?: string }) {
+export async function updateProject(id: string, data: { name?: string; number?: string; client_id?: string | null; location?: string }): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().updateProject(actor, id, data);
+      revalidatePath("/hr/projects", "layout");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase.from("projects").update(data).eq("id", id);
   if (error) return { error: error.message };
@@ -146,9 +264,15 @@ export async function updateProject(id: string, data: { name?: string; number?: 
   return { success: true };
 }
 
-export async function deleteProject(id: string) {
+export async function deleteProject(id: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().deleteProject(actor, id);
+      revalidatePath("/hr/projects", "layout");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
-  // Remover atribuições e apagar a obra (as folhas mantêm histórico, ficam sem obra)
   await supabase.from("worker_projects").delete().eq("project_id", id);
   const { error } = await supabase.from("projects").delete().eq("id", id);
   if (error) return { error: error.message };
@@ -157,7 +281,23 @@ export async function deleteProject(id: string) {
 }
 
 // ── Invite actions ──
-export async function createInvite(data: { code: string; label?: string; expires_at?: string | null; role?: string; requires_approval?: boolean; project_ids?: string[] }) {
+export async function createInvite(data: { code: string; label?: string; expires_at?: string | null; role?: string; requires_approval?: boolean; project_ids?: string[] }): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      const code = (data.code || "").trim().toUpperCase();
+      if (!code) return { error: "Código é obrigatório." };
+      await getBackend().createInvite(actor, {
+        code,
+        label: data.label?.trim() || null,
+        expires_at: data.expires_at || null,
+        role: data.role === "admin" ? "admin" : "worker",
+        requires_approval: !!data.requires_approval,
+        project_ids: data.project_ids || [],
+      });
+      revalidatePath("/hr/invites");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { error: "Não autenticado." };
@@ -181,7 +321,14 @@ export async function createInvite(data: { code: string; label?: string; expires
   return { success: true };
 }
 
-export async function deleteInvite(id: string) {
+export async function deleteInvite(id: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().deleteInvite(actor, id);
+      revalidatePath("/hr/invites");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase.from("invites").delete().eq("id", id);
   if (error) return { error: error.message };
@@ -190,7 +337,14 @@ export async function deleteInvite(id: string) {
 }
 
 // ── Project request approval ──
-export async function approveProjectRequest(workerId: string, projectId: string) {
+export async function approveProjectRequest(workerId: string, projectId: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().setWorkerProjectStatus(actor, workerId, projectId, "approved");
+      revalidatePath("/hr/projects/requests");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase
     .from("worker_projects")
@@ -202,7 +356,14 @@ export async function approveProjectRequest(workerId: string, projectId: string)
   return { success: true };
 }
 
-export async function rejectProjectRequest(workerId: string, projectId: string) {
+export async function rejectProjectRequest(workerId: string, projectId: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().removeWorkerProject(actor, workerId, projectId);
+      revalidatePath("/hr/projects/requests");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase
     .from("worker_projects")
@@ -214,8 +375,83 @@ export async function rejectProjectRequest(workerId: string, projectId: string) 
   return { success: true };
 }
 
+// ── Worker ↔ project assignments (admin/RH) ──
+export async function assignWorkerProject(workerId: string, projectId: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().assignWorkerProject(actor, { worker_id: workerId, project_id: projectId, status: "approved" });
+      revalidatePath("/hr", "layout");
+      return { success: true };
+    });
+  }
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("worker_projects")
+    .upsert({ worker_id: workerId, project_id: projectId, status: "approved" }, { onConflict: "worker_id,project_id" });
+  if (error) return { error: error.message };
+  revalidatePath("/hr", "layout");
+  return { success: true };
+}
+
+export async function removeWorkerProject(workerId: string, projectId: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().removeWorkerProject(actor, workerId, projectId);
+      revalidatePath("/hr", "layout");
+      return { success: true };
+    });
+  }
+  const supabase = await createClient();
+  const { error } = await supabase.from("worker_projects").delete().eq("worker_id", workerId).eq("project_id", projectId);
+  if (error) return { error: error.message };
+  revalidatePath("/hr", "layout");
+  return { success: true };
+}
+
+// ── Notifications ──
+export async function markNotificationRead(id: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().markNotificationRead(actor, id);
+      revalidatePath("/hr", "layout");
+      return { success: true };
+    });
+  }
+  const supabase = await createClient();
+  const { error } = await supabase.from("notifications").update({ read: true }).eq("id", id);
+  if (error) return { error: error.message };
+  revalidatePath("/hr", "layout");
+  return { success: true };
+}
+
+export async function markAllNotificationsRead(): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      const result = await getBackend().markAllNotificationsRead(actor);
+      revalidatePath("/hr", "layout");
+      return { success: true, count: result.count };
+    });
+  }
+  const supabase = await createClient();
+  const { error } = await supabase.from("notifications").update({ read: true }).eq("read", false);
+  if (error) return { error: error.message };
+  revalidatePath("/hr", "layout");
+  return { success: true };
+}
+
 // ── API keys (MCP / API pública) ──
-export async function createApiKey(clientName: string, role: string) {
+export async function createApiKey(clientName: string, role: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      if (!clientName?.trim()) return { error: "Nome do cliente é obrigatório." };
+      const result = await getBackend().createApiKey(actor, {
+        client_name: clientName.trim(),
+        role: role === "admin" ? "admin" : "read",
+      });
+      revalidatePath("/hr/api-keys");
+      return { success: true, key: result.key };
+    });
+  }
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { error: "Não autenticado." };
@@ -225,8 +461,8 @@ export async function createApiKey(clientName: string, role: string) {
   }
   if (!clientName?.trim()) return { error: "Nome do cliente é obrigatório." };
 
-  // Gerar chave aleatória e guardar só o hash
-  const key = `eqx_${crypto.randomBytes(24).toString("hex")}`;
+  const crypto = await import("crypto");
+  const key = `ldg_${crypto.randomBytes(24).toString("hex")}`;
   const hash = crypto.createHash("sha256").update(key).digest("hex");
 
   const { error } = await supabase.from("api_keys").insert({
@@ -237,14 +473,39 @@ export async function createApiKey(clientName: string, role: string) {
   if (error) return { error: error.message };
 
   revalidatePath("/hr/api-keys");
-  // Devolver a chave em claro (só mostrada uma vez)
   return { success: true, key };
 }
 
-export async function revokeApiKey(id: string) {
+export async function revokeApiKey(id: string): Promise<ActionResult> {
+  if (isLocalMode()) {
+    return localAction(async (actor) => {
+      await getBackend().revokeApiKey(actor, id);
+      revalidatePath("/hr/api-keys");
+      return { success: true };
+    });
+  }
   const supabase = await createClient();
   const { error } = await supabase.from("api_keys").update({ revoked: true }).eq("id", id);
   if (error) return { error: error.message };
   revalidatePath("/hr/api-keys");
   return { success: true };
+}
+
+/**
+ * Modo local: corre o cron de emails (notificações pendentes, lembretes)
+ * com o backend/email locais. Usado pelo EmailTrigger da página de
+ * notificações (sessão admin/RH; não expõe CRON_SECRET ao browser).
+ * Idempotente: notificações enviadas ficam com emailed_at e os lembretes
+ * semanais são deduplicados por weekly_email_log.
+ */
+export async function runCronNow(): Promise<ActionResult> {
+  if (!isLocalMode()) {
+    return { error: "Disponível apenas no modo local." };
+  }
+  return localAction(async () => {
+    const result = await runLocalCron({ method: "GET" });
+    revalidatePath("/hr/notifications");
+    revalidatePath("/hr", "layout");
+    return { success: true, skipped: Boolean(result.skipped), count: result.notifications?.sent ?? 0 };
+  });
 }

@@ -10,7 +10,7 @@ interface Worker {
   email: string;
 }
 
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://folhas.eqx.pt";
+const APP_URL = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 
 const PREDEFINED = [
   {
@@ -63,7 +63,7 @@ Continue o bom trabalho!`,
   },
 ];
 
-export default function EmailClient({ workers, obrasByWorker }: { workers: Worker[]; obrasByWorker?: Record<string, string[]> }) {
+export default function EmailClient({ workers, obrasByWorker, submittedWorkerIds = [] }: { workers: Worker[]; obrasByWorker?: Record<string, string[]>; submittedWorkerIds?: string[] }) {
   const [showComposer, setShowComposer] = useState(false);
   const [presetSubject, setPresetSubject] = useState("");
   const [presetBody, setPresetBody] = useState("");
@@ -116,6 +116,8 @@ export default function EmailClient({ workers, obrasByWorker }: { workers: Worke
     {showComposer && (
       <ComposerModal
         workers={workers}
+        obrasByWorker={obrasByWorker}
+        submittedWorkerIds={submittedWorkerIds}
         onClose={resetComposer}
         presetSubject={presetSubject}
         presetBody={presetBody}

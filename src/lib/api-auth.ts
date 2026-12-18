@@ -1,47 +1,20 @@
-import { createClient } from "@supabase/supabase-js";
-import crypto from "crypto";
-import { checkRateLimit } from "@/lib/rate-limit";
+/**
+ * Autenticação por API key para a API v1/MCP (modo local).
+ * Wrapper fino sobre `getApiKeyActor` (backend local: SHA-256 em `api_keys`,
+ * chaves `ldg_` e legadas `eqx_` válidas pelo hash, rate limit 60/min por IP).
+ * O modo cloud legado usa `@/lib/supabase/api-auth`.
+ */
+import { getApiKeyActor } from "@/lib/auth/session";
 
 export interface ApiKeyAuth {
   role: "read" | "admin";
 }
 
-/**
- * Autentica um pedido por API key (bearer token).
- * A chave é guardada em hash SHA-256 na tabela api_keys.
- * Devolve o role da chave, ou null se inválida/revogada.
- */
+/** Autentica um pedido por API key (Bearer). Devolve o role ou null. */
 export async function authenticateApiKey(request: Request): Promise<ApiKeyAuth | null> {
-  // Rate limiting por IP (60 pedidos/min)
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const rl = checkRateLimit(`api:${ip}`, 60, 60_000);
-  if (!rl.allowed) return null;
-
-  const authHeader = request.headers.get("authorization");
-  if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
-
-  const key = authHeader.slice(7).trim();
-  if (!key) return null;
-
-  const hash = crypto.createHash("sha256").update(key).digest("hex");
-
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) return null;
-
-  const supabase = createClient(supabaseUrl, serviceRoleKey);
-  const { data } = await supabase
-    .from("api_keys")
-    .select("role, revoked")
-    .eq("key_hash", hash)
-    .maybeSingle();
-
-  if (!data || data.revoked) return null;
-
-  // Atualizar last_used_at (não bloqueia o pedido)
-  await supabase.from("api_keys").update({ last_used_at: new Date().toISOString() }).eq("key_hash", hash);
-
-  return { role: data.role as "read" | "admin" };
+  const actor = await getApiKeyActor(request);
+  if (!actor || actor.kind !== "apiKey") return null;
+  return { role: actor.role };
 }
 
 /** Verifica se o role tem permissão de escrita (admin/RH). */

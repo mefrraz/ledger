@@ -1,32 +1,58 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { authenticateApiKey } from "@/lib/api-auth";
+import { authenticateApiKey as authenticateCloud } from "@/lib/supabase/api-auth";
 import { DAY_LABELS, WORK_TYPE_LABELS } from "@/lib/types";
+import { isLocalMode } from "@/lib/config";
+import { getApiKeyActor } from "@/lib/auth/session";
+import { getBackend } from "@/lib/backend";
+import { toHttpError } from "@/lib/backend/http";
+import { NotFoundError } from "@/lib/backend/errors";
+import { buildWorkSheetDoc } from "@/lib/export/work-sheet-doc";
 
 export async function GET(request: Request, { params }: { params: { id: string } }) {
-  const auth = await authenticateApiKey(request);
+  if (isLocalMode()) {
+    try {
+      const actor = await getApiKeyActor(request);
+      if (!actor) return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
+      const sheet = await getBackend().getWorkSheet(actor, params.id, {
+        include_entries: true,
+        include_worker: true,
+        include_project: true,
+      });
+      const doc = await buildWorkSheetDoc(sheet);
+      return new NextResponse(doc.html, {
+        headers: {
+          "Content-Type": "application/msword",
+          "Content-Disposition": `attachment; filename="${doc.filename}"`,
+          "Cache-Control": "private, no-store",
+        },
+      });
+    } catch (error) {
+      if (error instanceof NotFoundError) {
+        return NextResponse.json({ error: "Folha não encontrada.", code: "NOT_FOUND" }, { status: 404 });
+      }
+      const { status, body, headers } = toHttpError(error);
+      return NextResponse.json(body, { status, headers });
+    }
+  }
+
+  // Modo cloud (legado): Supabase.
+  const auth = await authenticateCloud(request);
   if (!auth) return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
-
+  const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
   const { data: sheet } = await supabase
     .from("work_sheets")
     .select("*, work_entries(*), worker:profiles!work_sheets_worker_id_fkey(full_name)")
     .eq("id", params.id)
     .single();
-
   if (!sheet) return NextResponse.json({ error: "Folha não encontrada." }, { status: 404 });
 
   const DL = DAY_LABELS;
   const WT = WORK_TYPE_LABELS;
-
   const td = "border:1px solid #999;padding:4px 6px;font-size:10px;font-family:Arial;vertical-align:top";
   const th = "border:1px solid #999;padding:4px 6px;font-size:9px;font-family:Arial;font-weight:bold;background:#e8e8e8;text-align:left;white-space:nowrap";
 
-  const rows = ["monday","tuesday","wednesday","thursday","friday","saturday"].flatMap(day => {
+  const rows = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].flatMap((day) => {
     const dayEntries = (sheet.work_entries || []).filter((x: any) => x.day === day);
     const morning = dayEntries.find((x: any) => x.shift === "morning");
     const afternoon = dayEntries.find((x: any) => x.shift === "afternoon");
@@ -79,7 +105,7 @@ h2{text-align:center;font-size:13pt;margin:0 0 2pt 0}
   return new NextResponse(html, {
     headers: {
       "Content-Type": "application/msword",
-      "Content-Disposition": `attachment; filename="Folha_${sheet.week_start}_${sheet.worker?.full_name?.replace(/\s/g,'_') || 'servico'}.doc"`,
+      "Content-Disposition": `attachment; filename="Folha_${sheet.week_start}_${sheet.worker?.full_name?.replace(/\s/g, "_") || "servico"}.doc"`,
     },
   });
 }

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
+import { markNotificationRead } from "@/app/hr/actions";
 
 export default function MarkReadButton({ id }: { id: string }) {
   const [loading, setLoading] = useState(false);
@@ -10,11 +11,16 @@ export default function MarkReadButton({ id }: { id: string }) {
 
   const handle = async () => {
     setLoading(true);
-    const supabase = (await import("@/lib/supabase/client")).createClient();
-    await supabase.from("notifications").update({ read: true }).eq("id", id);
+    const r = await markNotificationRead(id);
+    if (r.error) {
+      toast.error(r.error);
+      setLoading(false);
+      return;
+    }
     toast.success("Marcada como lida");
     window.dispatchEvent(new CustomEvent("notif-cleared"));
     router.refresh();
+    setLoading(false);
   };
 
   return (

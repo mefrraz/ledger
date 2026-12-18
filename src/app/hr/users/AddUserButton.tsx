@@ -36,7 +36,7 @@ export default function AddUserButton() {
           <h3 className="text-lg font-bold text-brand-dark">Novo utilizador</h3>
           <p className="text-xs text-brand-soft">O utilizador receberá um email com um link para definir a sua palavra-passe.</p>
           <div><label className="label-field">Nome completo</label><input type="text" value={fullName} onChange={e => setFullName(e.target.value)} className="input-field" placeholder="João Silva" /></div>
-          <div><label className="label-field">Email</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} className="input-field" placeholder="joao@eqx.pt" /></div>
+          <div><label className="label-field">Email</label><input type="email" value={email} onChange={e => setEmail(e.target.value)} className="input-field" placeholder="nome@exemplo.pt" /></div>
           <div className="flex gap-3 justify-end">
             <button onClick={() => setOpen(false)} className="btn-secondary !py-2 !px-4 text-sm">Cancelar</button>
             <button onClick={handle} disabled={saving} className="btn-primary !py-2 !px-4 text-sm">{saving ? "A criar…" : "Criar e enviar convite"}</button>

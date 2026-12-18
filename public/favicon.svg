@@ -1,9 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="6" fill="#F1C411"/>
-  <!-- Hélice EQX (2 pás) -->
-  <g fill="#1a1a1a">
-    <ellipse cx="16" cy="9" rx="3.2" ry="7"/>
-    <ellipse cx="16" cy="23" rx="3.2" ry="7"/>
-    <circle cx="16" cy="16" r="3.4"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Ledger">
+  <title>Ledger</title>
+  <rect width="64" height="64" rx="14" fill="#1a1a1a"/>
+  <g fill="none" stroke="#F1C411" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="32" cy="34" r="21" stroke-width="4.5" stroke-dasharray="34 6 34 6 28 6" transform="rotate(-110 32 34)"/>
+    <path d="M21 33 L29 42 L48 16" stroke-width="5.5"/>
   </g>
 </svg>

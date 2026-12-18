@@ -8,6 +8,11 @@ const withPWA = require("next-pwa")({
 
 const nextConfig = {
   reactStrictMode: true,
+  experimental: {
+    // Módulo nativo (.node) usado por Argon2id: tem de ficar fora do bundle
+    // do webpack e ser carregado em runtime a partir de node_modules.
+    serverComponentsExternalPackages: ["@node-rs/argon2"],
+  },
   images: {
     dangerouslyAllowSVG: true,
     contentSecurityPolicy: "default-src 'self'; script-src 'none'; sandbox;",

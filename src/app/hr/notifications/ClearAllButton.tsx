@@ -3,21 +3,18 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
+import { markAllNotificationsRead } from "@/app/hr/actions";
 
 export default function ClearAllButton() {
   const [loading, setLoading] = useState(false);
   const router = useRouter();
 
   const handle = async () => {
-    if (!confirm("Limpar todas as notificações?")) return;
+    if (!confirm("Marcar todas as notificações como lidas?")) return;
     setLoading(true);
-    const supabase = (await import("@/lib/supabase/client")).createClient();
-    const { error } = await supabase
-      .from("notifications")
-      .update({ read: true })
-      .eq("read", false);
-    if (error) {
-      toast.error("Erro: " + error.message);
+    const r = await markAllNotificationsRead();
+    if (r.error) {
+      toast.error(r.error);
     } else {
       toast.success("Todas marcadas como lidas.");
       window.dispatchEvent(new CustomEvent("notif-cleared"));

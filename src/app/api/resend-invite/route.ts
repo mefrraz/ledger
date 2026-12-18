@@ -1,16 +1,25 @@
-﻿import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 import { createClient as createServerClient } from "@/lib/supabase/server";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
+import { isLocalMode } from "@/lib/config";
+import { requireUser } from "@/lib/auth/session";
+import { getAuthService } from "@/lib/auth/service";
+import { getEmailService } from "@/lib/email";
+import { toHttpError } from "@/lib/backend/http";
+import { isAdminRole } from "@/lib/backend/authz";
+import { ForbiddenError, ValidationError } from "@/lib/backend/errors";
 
-const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço";
+const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Ledger";
 const emailAccent = process.env.NEXT_PUBLIC_EMAIL_ACCENT || process.env.NEXT_PUBLIC_BRAND_PRIMARY || "#F1C411";
 const emailButtonText = process.env.NEXT_PUBLIC_EMAIL_BUTTON_TEXT || "#1a1a1a";
 
 export async function POST(request: Request) {
+  if (isLocalMode()) return localResendInvite(request);
+
+  // Modo cloud (legado): Supabase.
   try {
-    // Verify admin
     const serverClient = await createServerClient();
     const { data: { user } } = await serverClient.auth.getUser();
     if (!user) return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
@@ -23,45 +32,29 @@ export async function POST(request: Request) {
     const { userId } = await request.json();
     if (!userId) return NextResponse.json({ error: "userId obrigatório." }, { status: 400 });
 
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
-
-    // Get user profile
+    const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
     const { data: targetProfile } = await supabase.from("profiles").select("full_name, email").eq("id", userId).single();
     if (!targetProfile || !targetProfile.email) {
       return NextResponse.json({ error: "Utilizador não encontrado." }, { status: 404 });
     }
 
-    // Check if already onboarded
     const { data: onboarded } = await supabase.from("profiles").select("onboarded").eq("id", userId).single();
     if (onboarded?.onboarded) {
       return NextResponse.json({ error: "Utilizador já ativou a conta." }, { status: 400 });
     }
 
-    // Generate new token
     const inviteToken = crypto.randomBytes(32).toString("hex");
-
     const { error: tokenError } = await supabase.from("invite_tokens").insert({
-      email: targetProfile.email,
-      full_name: targetProfile.full_name,
-      token: inviteToken,
-      created_by: user.id,
+      email: targetProfile.email, full_name: targetProfile.full_name, token: inviteToken, created_by: user.id,
     });
+    if (tokenError) return NextResponse.json({ error: tokenError.message }, { status: 500 });
 
-    if (tokenError) {
-      return NextResponse.json({ error: tokenError.message }, { status: 500 });
-    }
-
-    // Send email
     const gmailUser = process.env.GMAIL_USER;
     const gmailPass = process.env.GMAIL_APP_PASSWORD;
     if (gmailUser && gmailPass) {
       const transporter = nodemailer.createTransport({ service: "gmail", auth: { user: gmailUser, pass: gmailPass } });
-      const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://folhas.eqx.pt";
+      const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
       const setPasswordUrl = `${appUrl}/auth/set-password?token=${inviteToken}`;
-
       await transporter.sendMail({
         from: gmailUser,
         to: targetProfile.email,
@@ -71,8 +64,40 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ success: true, message: "Convite reenviado." });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Erro interno." }, { status: 500 });
+  } catch (err: unknown) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Erro interno." }, { status: 500 });
+  }
+}
+
+async function localResendInvite(request: Request): Promise<NextResponse> {
+  try {
+    const user = await requireUser();
+    if (!isAdminRole(user.role)) throw new ForbiddenError("Apenas administradores.");
+    const actor = { kind: "user" as const, userId: user.id, role: user.role, email: user.email, fullName: user.fullName };
+
+    const body = (await request.json().catch(() => ({}))) as { userId?: unknown };
+    if (typeof body.userId !== "string" || !body.userId) throw new ValidationError("userId obrigatório.");
+
+    const result = await getAuthService().resendInvite(actor, body.userId);
+    let emailSent = false;
+    try {
+      const mail = await getEmailService().sendResendInvite({
+        to: result.user.email,
+        fullName: result.profile.full_name,
+        token: result.token,
+      });
+      emailSent = mail.sent;
+    } catch (mailError) {
+      console.error("[resend-invite] email error:", mailError instanceof Error ? mailError.message : mailError);
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: emailSent ? "Convite reenviado." : "Convite reemitido. O envio de email não está configurado.",
+    });
+  } catch (error) {
+    const { status, body, headers } = toHttpError(error);
+    return NextResponse.json(body, { status, headers });
   }
 }
 

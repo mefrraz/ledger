@@ -1,0 +1,147 @@
+# Ledger - instalacao self-hosted local (Docker Compose).
+# Metodo oficial de instalacao: ver docs/LOCAL.md.
+#
+# Uso (a partir da raiz do repositorio):
+#   cp deploy/local/.env.example deploy/local/.env
+#   # editar deploy/local/.env e gerar segredos
+#   docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml up -d --build
+#
+# Notas:
+# - O Postgres nao publica porta; so a app e exposta (APP_PORT).
+# - Nao ha dependencias de Supabase, Vercel, n8n ou servicos externos.
+# - Nenhum segredo ou dominio esta escrito neste ficheiro.
+
+name: ledger
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ledger}
+      POSTGRES_USER: ${POSTGRES_USER:-ledger}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      TZ: ${TZ:-Europe/Lisbon}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+      # Opcional: acesso a BD a partir do host, apenas em 127.0.0.1.
+      # Descomente e use DB_PORT=5433 em deploy/local/.env.
+      # ports:
+      #   - "127.0.0.1:${DB_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - ledger
+
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Ledger}
+        NEXT_PUBLIC_APP_SHORT_NAME: ${NEXT_PUBLIC_APP_SHORT_NAME:-Ledger}
+        NEXT_PUBLIC_LOGO_URL: ${NEXT_PUBLIC_LOGO_URL:-/ledger-logo.svg}
+        NEXT_PUBLIC_FAVICON_URL: ${NEXT_PUBLIC_FAVICON_URL:-/ledger-favicon.svg}
+        NEXT_PUBLIC_BRAND_PRIMARY: "${NEXT_PUBLIC_BRAND_PRIMARY:-#F1C411}"
+        NEXT_PUBLIC_BRAND_DARK: "${NEXT_PUBLIC_BRAND_DARK:-#1a1a1a}"
+        NEXT_PUBLIC_BRAND_SOFT: "${NEXT_PUBLIC_BRAND_SOFT:-#54595F}"
+        NEXT_PUBLIC_BRAND_MUTED: "${NEXT_PUBLIC_BRAND_MUTED:-#7A7A7A}"
+        NEXT_PUBLIC_BRAND_LIGHT: "${NEXT_PUBLIC_BRAND_LIGHT:-#CFCFCF}"
+        NEXT_PUBLIC_BRAND_PAGE: "${NEXT_PUBLIC_BRAND_PAGE:-#F7F7F7}"
+        NEXT_PUBLIC_BRAND_SUCCESS: "${NEXT_PUBLIC_BRAND_SUCCESS:-#61CE70}"
+        NEXT_PUBLIC_BRAND_OLIVE: "${NEXT_PUBLIC_BRAND_OLIVE:-#98C03E}"
+        NEXT_PUBLIC_EMAIL_ACCENT: "${NEXT_PUBLIC_EMAIL_ACCENT:-#F1C411}"
+        NEXT_PUBLIC_EMAIL_BUTTON_TEXT: "${NEXT_PUBLIC_EMAIL_BUTTON_TEXT:-#1a1a1a}"
+    image: ledger-local:latest
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      TZ: ${TZ:-Europe/Lisbon}
+      DATA_BACKEND: ${DATA_BACKEND:-local}
+      DATABASE_URL: ${DATABASE_URL:-}
+      POSTGRES_DB: ${POSTGRES_DB:-ledger}
+      POSTGRES_USER: ${POSTGRES_USER:-ledger}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      AUTH_URL: ${AUTH_URL:-http://localhost:3000}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      NEXT_PUBLIC_APP_URL: ${APP_URL:-http://localhost:3000}
+      STORAGE_DIR: ${STORAGE_DIR:-/app/data/storage}
+      EMAIL_TRANSPORT: ${EMAIL_TRANSPORT:-smtp}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_DIGEST: ${ADMIN_DIGEST:-1}
+      CRON_SECRET: ${CRON_SECRET:-}
+      INVITE_CODE: ${INVITE_CODE:-}
+      ADMIN_DELETE_PASSWORD: ${ADMIN_DELETE_PASSWORD:-}
+      # Apenas necessarias para comandos pontuais (create-admin / db:seed).
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-}
+      ADMIN_ROLE: ${ADMIN_ROLE:-admin}
+      ADMIN_RESET_PASSWORD: ${ADMIN_RESET_PASSWORD:-0}
+      SEED_PASSWORD: ${SEED_PASSWORD:-}
+      # Marca em runtime (o cliente usa os valores embutidos no build).
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Ledger}
+      NEXT_PUBLIC_APP_SHORT_NAME: ${NEXT_PUBLIC_APP_SHORT_NAME:-Ledger}
+      NEXT_PUBLIC_LOGO_URL: ${NEXT_PUBLIC_LOGO_URL:-/ledger-logo.svg}
+      NEXT_PUBLIC_FAVICON_URL: ${NEXT_PUBLIC_FAVICON_URL:-/ledger-favicon.svg}
+      NEXT_PUBLIC_BRAND_PRIMARY: "${NEXT_PUBLIC_BRAND_PRIMARY:-#F1C411}"
+      NEXT_PUBLIC_BRAND_DARK: "${NEXT_PUBLIC_BRAND_DARK:-#1a1a1a}"
+      NEXT_PUBLIC_BRAND_SOFT: "${NEXT_PUBLIC_BRAND_SOFT:-#54595F}"
+      NEXT_PUBLIC_BRAND_MUTED: "${NEXT_PUBLIC_BRAND_MUTED:-#7A7A7A}"
+      NEXT_PUBLIC_BRAND_LIGHT: "${NEXT_PUBLIC_BRAND_LIGHT:-#CFCFCF}"
+      NEXT_PUBLIC_BRAND_PAGE: "${NEXT_PUBLIC_BRAND_PAGE:-#F7F7F7}"
+      NEXT_PUBLIC_BRAND_SUCCESS: "${NEXT_PUBLIC_BRAND_SUCCESS:-#61CE70}"
+      NEXT_PUBLIC_BRAND_OLIVE: "${NEXT_PUBLIC_BRAND_OLIVE:-#98C03E}"
+      NEXT_PUBLIC_EMAIL_ACCENT: "${NEXT_PUBLIC_EMAIL_ACCENT:-#F1C411}"
+      NEXT_PUBLIC_EMAIL_BUTTON_TEXT: "${NEXT_PUBLIC_EMAIL_BUTTON_TEXT:-#1a1a1a}"
+    ports:
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-3000}:3000"
+    volumes:
+      - ./data/storage:/app/data/storage
+      - ./data/branding:/app/public/branding:ro
+    healthcheck:
+      test: ["CMD", "node", "/usr/local/bin/ledger-healthcheck.mjs"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    stop_grace_period: 30s
+    networks:
+      - ledger
+
+  cron:
+    build:
+      context: ../..
+      dockerfile: deploy/local/cron.Dockerfile
+    image: ledger-local-cron:latest
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Europe/Lisbon}
+      CRON_SCHEDULE: ${CRON_SCHEDULE:-0 9 * * *}
+      CRON_SECRET: ${CRON_SECRET:-}
+      CRON_TARGET: ${CRON_TARGET:-http://app:3000/api/cron/notify-emails}
+    networks:
+      - ledger
+
+networks:
+  ledger:
+    driver: bridge
