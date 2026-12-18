@@ -8,6 +8,8 @@ Plataforma de gestão de folhas de serviço semanais, preparada para instalaçã
 
 A aplicação é genérica e **white-label**: a marca (nome, logótipo, favicon e cores) é definida por variáveis de ambiente e ficheiros em `public/`. O repositório é entregue com a marca neutra **Ledger**, sem referências a empresas, domínios ou serviços externos.
 
+**Versão atual:** v10.6 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
+
 > **Método oficial de instalação:** Docker Compose. Ver o guia completo em [`docs/LOCAL.md`](docs/LOCAL.md).
 
 ---
@@ -35,7 +37,8 @@ cd ledger
 
 cp deploy/local/.env.example deploy/local/.env
 # Editar deploy/local/.env: gerar AUTH_SECRET e CRON_SECRET com "openssl rand -hex 32",
-# definir POSTGRES_PASSWORD, SMTP_*, ADMIN_EMAIL, APP_URL e restantes valores.
+# definir POSTGRES_PASSWORD, EMAIL_*, ADMIN_EMAIL, APP_URL/AUTH_URL e restantes valores.
+# Atrás de um reverse proxy com TLS, definir APP_URL e AUTH_URL com o URL público.
 
 mkdir -p deploy/local/data/postgres deploy/local/data/storage
 
@@ -108,9 +111,22 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Funcionalidade | Descrição |
 |---|---|
 | API REST | `/api/v1` para trabalhadores, folhas, clientes, obras e validação |
+| Administração de colaboradores | `POST`/`PATCH`/`DELETE /api/v1/trabalhadores`, `resend-invite`, `reset-password`, `invite-link`, `obras`; chave `admin` |
+| Contas e obras | Criar conta (email pode ser diferente do email de RH), alterar email, desativar/reativar, reenviar convite, reset, atribuir obras; `external_ref` único para ligar a sistemas externos |
+| Leitura de obras | `GET /api/v1/trabalhadores?include=projects` e `GET /api/v1/obras` com `client_id`/`client_name` |
 | Servidor MCP | `/api/mcp` com ferramentas tipadas para clientes MCP |
 | API keys | Hash SHA-256, revogáveis e com permissões por role |
 | Rate limiting | 60 pedidos por minuto por IP |
+
+### Email, convites e fallback
+
+| Transporte | Comportamento |
+|---|---|
+| `smtp` / `gmail` | Envia convites e resets; `smtp` usa `SMTP_*` e `gmail` usa `GMAIL_USER`/`GMAIL_APP_PASSWORD` |
+| `json` | Regista o email em vez de o enviar (útil em desenvolvimento/testes) |
+| `none` | Não envia; as respostas admin devolvem `invite.url`/`url` para o RH copiar o link |
+
+Com `smtp`/`gmail`, uma falha de envio não perde a conta: a resposta inclui o link de fallback. O Gmail exige uma **app password** (ou OAuth), não a password normal da conta.
 
 ### White-label
 
@@ -140,6 +156,12 @@ Ver a secção de marca em [`docs/LOCAL.md`](docs/LOCAL.md).
 | Testes | Vitest + Playwright |
 
 O modo cloud com Supabase e Vercel continua disponível como opção legada (`DATA_BACKEND=supabase`), documentado em [`docs/LOCAL.md`](docs/LOCAL.md). Não é necessário para a instalação local.
+
+### Backup
+
+- `deploy/local/backup.sh` gera `pg_dump` (validado com `pg_restore -l`) e um tar do storage local.
+- Numa instalação de produção, o backup deve incluir também `deploy/local/.env` e os ficheiros de marca locais; esses dados não entram no Git.
+- O restauro deve ser testado para a base de dados e para o storage antes de ser considerado válido.
 
 ---
 
@@ -258,6 +280,27 @@ docs/
 - Gere `AUTH_SECRET`, `CRON_SECRET` e `POSTGRES_PASSWORD` antes do primeiro arranque.
 - Para exposição na Internet, coloque um reverse proxy com TLS (por exemplo Caddy, Nginx ou Traefik) à frente da porta da app e defina `APP_BIND=127.0.0.1`.
 - Guarde backups fora do servidor e proteja `deploy/local/.env`.
+
+---
+
+## Versão e estado
+
+### v10.6 (18/12/2026)
+
+- Modo local completo (Docker Compose, Postgres próprio, Auth local, storage local, cron) com marca white-label e documentação para instalação self-hosted.
+- API de administração de colaboradores: criar conta/convite, alterar email, desativar/reativar, reenviar convite, reset, link de convite e atribuição de obras; `external_ref` para associação a sistemas externos (por exemplo, DSH/Colaboradores).
+- `GET /api/v1/trabalhadores?include=projects` e `GET /api/v1/obras` com cliente; MCP atualizado; 93 testes e smoke HTTP admin.
+- Transporte `none` com links de convite/reset para copiar; fallback quando o email falha.
+- Backup de produção inclui o dump da base de dados e os dados locais; restauro testado.
+
+### O que falta
+
+- **SMTP/Gmail**: a instalação atual não tem uma app password configurada; os convites/resets funcionam por link copiado. Configurar `EMAIL_TRANSPORT=smtp`/`gmail` com credenciais válidas e testar envio real.
+- **Sincronização Monday**: desenho Monday-first (webhook + reconciliação) documentado; implementação pendente.
+- **Testes de browser**: Playwright preparado, mas sem execução e2e num browser real no servidor.
+- **Modo cloud**: preservado e compilado, sem validação contra Supabase real.
+- **Múltiplas réplicas**: rate limit em memória; usar Redis/proxy se houver mais de uma instância.
+- **Eliminar conta no DSH**: a API admin tem `DELETE` com `ADMIN_DELETE_PASSWORD`; a interface de Colaboradores usa desativar/reativar.
 
 ---
 
