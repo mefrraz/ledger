@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { isLocalMode } from "@/lib/config";
 import { getApiKeyActor } from "@/lib/auth/session";
+import { RATE_LIMITED } from "@/lib/api-auth";
+import { RateLimitError } from "@/lib/backend/errors";
 import { authenticateApiKey as authenticateCloud } from "@/lib/supabase/api-auth";
 import { callToolLocal } from "./local";
 import { callToolCloud } from "./cloud";
@@ -276,7 +278,27 @@ export async function POST(request: Request) {
   let role: "read" | "admin";
 
   if (local) {
-    localActor = await getApiKeyActor(request);
+    try {
+      localActor = await getApiKeyActor(request);
+    } catch (error) {
+      if (error instanceof RateLimitError) {
+        return NextResponse.json(
+          {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: RATE_LIMITED, message: error.message },
+          },
+          {
+            status: 429,
+            headers: {
+              "Retry-After": String(error.retryAfterSeconds),
+              "Cache-Control": "no-store",
+            },
+          }
+        );
+      }
+      throw error;
+    }
     if (!localActor || localActor.kind !== "apiKey") {
       return NextResponse.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Não autorizado." } }, { status: 401 });
     }

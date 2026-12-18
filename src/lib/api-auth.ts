@@ -1,7 +1,9 @@
 /**
  * Autenticação por API key para a API v1/MCP (modo local).
  * Wrapper fino sobre `getApiKeyActor` (backend local: SHA-256 em `api_keys`,
- * chaves `ldg_` e legadas `eqx_` válidas pelo hash, rate limit 60/min por IP).
+ * chaves `ldg_` e legadas `eqx_` válidas pelo hash; rate limit v10.13:
+ * `admin` 600/min por id da chave, `read` e pedidos sem chave valida
+ * 60/min por IP). O `getApiKeyActor` pode lançar `RateLimitError` (429).
  * O modo cloud legado usa `@/lib/supabase/api-auth`.
  */
 import { getApiKeyActor } from "@/lib/auth/session";

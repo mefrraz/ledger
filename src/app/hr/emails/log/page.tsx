@@ -25,12 +25,14 @@ const TYPE_OPTIONS: { value: string; label: string }[] = [
 
 const STATUS_OPTIONS: { value: string; label: string }[] = [
   { value: "", label: "Todos os estados" },
+  { value: "pending", label: "Pendente" },
   { value: "sent", label: "Enviado" },
   { value: "failed", label: "Falhado" },
   { value: "skipped", label: "Ignorado" },
 ];
 
 const STATUS_LABEL: Record<string, { label: string; className: string }> = {
+  pending: { label: "Pendente", className: "bg-blue-100 text-blue-700" },
   sent: { label: "Enviado", className: "bg-green-100 text-green-700" },
   failed: { label: "Falhado", className: "bg-red-100 text-red-700" },
   skipped: { label: "Ignorado", className: "bg-amber-100 text-amber-800" },
@@ -66,7 +68,7 @@ export default async function EmailLogPage({
 
   const type = first(searchParams.type).trim();
   const rawStatus = first(searchParams.status).trim();
-  const status = ["sent", "failed", "skipped"].includes(rawStatus) ? rawStatus : "";
+  const status = ["pending", "sent", "failed", "skipped"].includes(rawStatus) ? rawStatus : "";
   const recipient = first(searchParams.recipient).trim();
   const from = first(searchParams.from).trim();
   const to = first(searchParams.to).trim();

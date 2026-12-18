@@ -34,6 +34,12 @@ export interface EmailLogRecord {
   actor?: Actor | null;
   context?: Record<string, unknown> | null;
   now?: Date;
+  /**
+   * Id de um registo `pending` ja reservado (v10.13). Quando presente, o
+   * registo e atualizado em vez de inserido (usado no envio nao bloqueante de
+   * convites). Se o registo ja nao existir, e inserido de novo.
+   */
+  existingId?: string | null;
 }
 
 export type EmailLogSink = (record: EmailLogRecord) => void | Promise<void>;
@@ -69,16 +75,19 @@ function truncate(value: string | null | undefined, max: number): string {
   return (value ?? "").trim().slice(0, max);
 }
 
-/** Grava uma tentativa de envio. Nunca lança (falha de log não afeta o envio). */
+/**
+ * Grava uma tentativa de envio. Nunca lança (falha de log não afeta o envio).
+ * Devolve o id do registo criado/atualizado (ou null em falha).
+ */
 export async function recordEmailLog(
   db: DbExecutor | null | undefined,
   record: EmailLogRecord
-): Promise<void> {
+): Promise<string | null> {
   try {
     const target = db ?? resolveDefaultDb();
-    if (!target) return;
+    if (!target) return null;
     const actor = resolveAuditActor(record.actor ?? null);
-    await target.insert(emailLog).values({
+    const values = {
       type: record.type,
       recipient: truncate(record.recipient, MAX_RECIPIENT_LENGTH),
       subject: truncate(record.subject, MAX_SUBJECT_LENGTH),
@@ -92,13 +101,37 @@ export async function recordEmailLog(
       actorRole: actor.actorRole,
       context: record.context ? sanitizeAuditDetails(record.context) : null,
       createdAt: record.now ?? new Date(),
-    });
+    };
+    if (record.existingId) {
+      const { createdAt: _createdAt, ...updateValues } = values;
+      const updated = await target
+        .update(emailLog)
+        .set(updateValues)
+        .where(eq(emailLog.id, record.existingId))
+        .returning({ id: emailLog.id });
+      if (updated.length > 0) return updated[0].id;
+    }
+    const [inserted] = await target.insert(emailLog).values(values).returning({ id: emailLog.id });
+    return inserted?.id ?? null;
   } catch (error) {
     console.error(
       "[email-log] falha ao registar email:",
       error instanceof Error ? error.message : "erro"
     );
+    return null;
   }
+}
+
+/**
+ * Reserva um registo `pending` em `email_log` antes de entregar o email em
+ * segundo plano (v10.13). O envio atualiza este mesmo registo para
+ * `sent`/`failed`/`skipped` via `existingId` em `recordEmailLog`.
+ */
+export async function reservePendingEmailLog(
+  db: DbExecutor | null | undefined,
+  record: Omit<EmailLogRecord, "status" | "error" | "messageId" | "existingId">
+): Promise<string | null> {
+  return recordEmailLog(db, { ...record, status: "pending", error: null, messageId: null });
 }
 
 /** Sink para o serviço de email; usa a BD da aplicação se não for fornecida. */
@@ -127,7 +160,7 @@ function toDTO(row: EmailLogRow): EmailLogDTO {
   };
 }
 
-const ALLOWED_STATUSES: EmailDeliveryStatus[] = ["sent", "failed", "skipped"];
+const ALLOWED_STATUSES: EmailDeliveryStatus[] = ["pending", "sent", "failed", "skipped"];
 
 /** Lista registos de email com filtros e paginação (admin/RH; leitura apenas). */
 export async function listEmailLogs(

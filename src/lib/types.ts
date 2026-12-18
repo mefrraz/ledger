@@ -89,7 +89,7 @@ export type EmailDeliveryType =
   | "cron_alert"
   | "custom"
   | "generic";
-export type EmailDeliveryStatus = "sent" | "failed" | "skipped";
+export type EmailDeliveryStatus = "pending" | "sent" | "failed" | "skipped";
 /** Estado derivado do convite de uma conta (API admin / UI). */
 export type InviteStatus = "ativo" | "pendente" | "expirado" | "usado" | "sem_convite";
 export type EmailAutomationRunStatus = "running" | "success" | "partial" | "error" | "skipped";

@@ -193,6 +193,7 @@ No modo local, as migrações da base de dados são aplicadas automaticamente pe
 - **Eliminação/obras no modo cloud**: estas regras de hardening são aplicadas no modo local; o modo cloud legado mantém o comportamento anterior.
 - `criar_trabalhador` aceita `external_ref` (ID externo único, ex.: `eqx_id`; opcional para compatibilidade, recomendado para a ficha de Colaboradores), cria a conta worker, atribui as obras indicadas e tenta enviar o email com o link para definir a password. O token do convite **não** é devolvido na resposta da ferramenta; com `EMAIL_TRANSPORT=none` o email é ignorado e a conta fica criada (o link pode ser obtido pela API REST admin, em `invite-link`).
 - `exportar_folha` devolve o HTML do documento Word com as rubricas já embebidas como data URL (lidas do storage local).
+- `validar_folha` regista `sheet.validate` em `audit_log` (ator = chave API, `bulk: false`), tal como a validação na UI/API; a resposta MCP não muda.
 - As ferramentas de escrita exigem chave `admin`; as chaves `read` só consultam. As chaves legadas `eqx_` continuam válidas (a autenticação é pelo hash SHA-256).
 
 ### Administração de colaboradores
@@ -213,6 +214,6 @@ O MCP mantém as ferramentas equivalentes mais simples (`criar_trabalhador`, `at
 
 - As API keys são guardadas em **hash SHA-256** (nunca em claro) e podem ser revogadas.
 - As chaves são separadas por cliente e por role: `read` (só consulta) ou `admin` (pode escrever e validar).
-- **Rate limiting:** máximo de 60 pedidos por minuto por IP. O IP é resolvido a partir de `X-Real-IP` (definido pelo NPM) ou do **último** salto válido de `X-Forwarded-For`; o primeiro valor do `X-Forwarded-For` (controlado pelo cliente) é ignorado. Mantenha a app atrás do reverse proxy e não exponha a porta da app diretamente.
+- **Rate limiting (v10.13):** chave `admin` com máximo de **600 pedidos por minuto por id da chave**; chave `read` e pedidos sem chave válida com máximo de **60 pedidos por minuto por IP**. Em excesso, o MCP devolve `429` com `Retry-After` (e erro JSON-RPC `-32029`). O IP é resolvido a partir de `X-Real-IP` (definido pelo NPM) ou do **último** salto válido de `X-Forwarded-For`; o primeiro valor do `X-Forwarded-For` (controlado pelo cliente) é ignorado. Mantenha a app atrás do reverse proxy e não exponha a porta da app diretamente.
 - O acesso à base de dados fica sempre do lado do servidor MCP; no modo cloud, a service role do Supabase nunca é exposta ao cliente.
 - Use HTTPS (reverse proxy) quando o servidor MCP estiver acessível fora da rede local.

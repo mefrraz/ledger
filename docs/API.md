@@ -30,7 +30,12 @@ Authorization: Bearer SUA_CHAVE
 
 - Sem header `Authorization` (ou chave inválida/revogada): `401`.
 - Chave `read` em endpoints de escrita: `403`.
-- **Rate limiting:** 60 pedidos por minuto por IP. Ao exceder: `429` com header `Retry-After` (segundos). O IP é `X-Real-IP` (definido pelo NPM) ou o **último** salto válido de `X-Forwarded-For`; o primeiro valor do XFF (controlado pelo cliente) é ignorado. O contador é em memória (instância única); em múltiplas réplicas usar rate limit no proxy/Redis.
+- **Rate limiting (v10.13):**
+  - chave **`admin`**: **600 pedidos por minuto por id da chave** (`api_keys.id`), independentemente do IP. É o limite indicado para o bulk administrativo do DSH (por exemplo, criar 50 trabalhadores com várias chamadas por pessoa);
+  - chave **`read`**: **60 pedidos por minuto por IP** (como antes);
+  - pedidos **sem chave**, com chave **inválida** ou **revogada**: **60 pedidos por minuto por IP** (proteção contra força bruta; o limite por IP mantém-se).
+  - Ao exceder qualquer limite: `429` com `{ "error": "...", "code": "RATE_LIMITED" }` e header `Retry-After` (segundos). O IP é `X-Real-IP` (definido pelo NPM) ou o **último** salto válido de `X-Forwarded-For`; o primeiro valor do XFF (controlado pelo cliente) é ignorado.
+  - O contador é em memória (instância única); em múltiplas réplicas usar rate limit no proxy/Redis. Uma chave admin não consome o contador do IP; chaves admin diferentes têm contadores independentes.
 - Respostas de operações administrativas (criar, editar, eliminar, convites, reset, obras e clientes) usam `Cache-Control: no-store`. No modo local, as listagens de clientes e obras também usam `no-store`.
 
 ### Erros
@@ -184,7 +189,40 @@ Campos:
 
 O email é verificado antes de qualquer escrita: um email já existente (mesmo de conta por ativar) devolve `409`. `role` é sempre `worker`; se for enviado `role` diferente de `worker`, devolve `400`.
 
-Resposta `201`:
+**Entrega do convite (v10.13):** com transporte de email configurado (`smtp`, `gmail` ou `json`), a conta e o `invite.url` são criados e a resposta `201` é devolvida **antes** de o email ser entregue. O convite fica em fila (fila FIFO em processo, uma ligação SMTP de cada vez), `email_log` regista primeiro `pending` e depois `sent`/`failed`/`skipped`, e a resposta inclui `invite.pending: true`. Sem transporte configurado (`EMAIL_TRANSPORT=none` ou `auto` sem SMTP/Gmail), o comportamento mantém-se síncrono (`sent:false`, `url` e `error`; registo `skipped`). O envio em segundo plano é best-effort: se o processo reiniciar antes de enviar, o registo fica `pending` e o admin pode reenviar (`resend-invite`) ou obter novo link (`invite-link`).
+
+Resposta `201` com transporte configurado (convite em fila):
+
+```json
+{
+  "ok": true,
+  "trabalhador": {
+    "id": "uuid",
+    "full_name": "João Silva",
+    "email": "joao.pessoal@example.com",
+    "role": "worker",
+    "external_ref": "EQX-0001",
+    "company": null,
+    "disabled": false,
+    "onboarded": false,
+    "last_login_at": null,
+    "email_verified_at": null,
+    "invite_status": "pendente",
+    "last_invite_at": "2026-12-18T11:00:00.000Z",
+    "created_at": "...",
+    "projects": [
+      { "id": "uuid-obra-a", "name": "Obra A", "client_id": "uuid-cliente", "client_name": "Cliente Um" }
+    ]
+  },
+  "invite": {
+    "sent": false,
+    "pending": true,
+    "url": "http://localhost:3000/auth/set-password?token=..."
+  }
+}
+```
+
+Resposta `201` sem transporte configurado (fallback síncrono, sem `pending`):
 
 ```json
 {
@@ -217,11 +255,18 @@ Resposta `201`:
 
 `invite`:
 
-- com `EMAIL_TRANSPORT=smtp`/`gmail` (ou `json` em testes) e envio bem-sucedido: `sent: true`;
+- com `EMAIL_TRANSPORT=smtp`/`gmail` (ou `json` em testes): `sent: false`, `pending: true` e `url`; o envio decorre em segundo plano e o estado final fica em `email_log` (`pending` -> `sent`/`failed`/`skipped`). O campo `pending` está ausente nas respostas síncronas;
 - com `EMAIL_TRANSPORT=none` (ou `auto` sem SMTP/Gmail): `sent: false`, `url` com o link de convite e `error`;
-- se o envio falhar: a conta **não** é perdida; `sent: false`, `url` para copiar e `error` seguro.
+- no envio em segundo plano, se o envio falhar: a conta **não** é perdida e o `url` já foi devolvido; `email_log` fica `failed` com erro sanitizado. Para reenviar, use `resend-invite` ou `invite-link`.
 
-O `url` é sempre devolvido ao chamador admin para permitir copiar o link. O token nunca aparece noutro campo e nunca é registado em logs.
+O `url` é sempre devolvido ao chamador admin para permitir copiar o link. O token nunca aparece noutro campo e nunca é registado em logs nem em `email_log`.
+
+**Integração DSH (bulk v10.13):**
+
+- usar a chave API `admin` (limite 600/min por chave); chaves `read` continuam limitadas a 60/min por IP;
+- considerar a conta criada quando a resposta é `201`, mesmo com `invite.pending:true`/`sent:false`; o `invite.url` é utilizável de imediato;
+- não repetir cegamente um `POST` após timeout: o retry com o mesmo `email`/`external_ref` devolve `409 CONFLICT` e **não** duplica conta, convite nem email. Se o URL se tiver perdido, consultar `GET /api/v1/trabalhadores?external_ref=...` e, se necessário, `POST /api/v1/trabalhadores/:id/invite-link` (novo link, sem email) ou `resend-invite`;
+- o envio de emails em segundo plano é sequencial e best-effort; para ver o estado final, consultar `email_log` em `/hr/emails/log` (ou a base de dados).
 
 Erros: `400` (campos/email/obras inválidos), `401`, `403`, `409` (email ou `external_ref` duplicado).
 
@@ -1029,7 +1074,7 @@ curl -fsS -H "Authorization: Bearer $CRON_SECRET" \
 
 Limitações: a agenda é avaliada ao minuto; o fuso é o `TZ` da instalação (não configurável por utilizador); `json` não envia emails reais; alterações a `CRON_SCHEDULE` no ambiente só se aplicam enquanto não existir linha na BD (depois, a agenda vem do admin); o sidecar não precisa de restart quando a agenda muda.
 
-Todos os envios (convites, resets, verificação, notificações, digest, lembretes, resumos, alertas de cron e emails personalizados) ficam registados em `email_log` (`type`, `recipient`, `subject`, `status` `sent`/`failed`/`skipped`, `error` sanitizado, `provider`, `message_id`, ator/contexto, `created_at`). O registo é consultável em `/hr/emails/log` (admin/RH). `EMAIL_REPLY_TO` é aplicado por omissão a todos os emails.
+Todos os envios (convites, resets, verificação, notificações, digest, lembretes, resumos, alertas de cron e emails personalizados) ficam registados em `email_log` (`type`, `recipient`, `subject`, `status` `pending`/`sent`/`failed`/`skipped`, `error` sanitizado, `provider`, `message_id`, ator/contexto, `created_at`). O estado `pending` é usado pelo convite assíncrono do `POST /api/v1/trabalhadores` e é atualizado no mesmo registo para `sent`/`failed`/`skipped`. O registo é consultável em `/hr/emails/log` (admin/RH). `EMAIL_REPLY_TO` é aplicado por omissão a todos os emails.
 
 ### Monitorização e health (v10.12)
 
@@ -1058,12 +1103,13 @@ Correções aplicadas na revisão de segurança, sem alterar os contratos existe
 - As API keys são guardadas em **hash SHA-256** (nunca em claro) e podem ser revogadas.
 - Permissões por role (`read` vs `admin`): o role é verificado antes de cada operação; endpoints administrativos exigem `admin`.
 - Tokens de convite e reset são opacos, guardados apenas em hash SHA-256, com expiração e uso único. O token em claro só aparece em `invite.url`/`url` (resposta admin com `no-store`) e no email; nunca em listagens, objetos `trabalhador` ou logs.
-- Emails de convite/reset nunca perdem a conta: em caso de falha ou transporte desativado, a resposta devolve `sent:false` e o `url` para copiar.
+- Emails de convite/reset nunca perdem a conta: no convite assíncrono a resposta devolve `pending:true` e o `url`; em caso de falha ou transporte desativado o estado fica em `email_log` (`failed`/`skipped`) e o `url` continua disponível para copiar.
 - Eliminar uma conta com folhas/obras é bloqueado (`409`); use desativar. As contas eliminadas sem histórico ficam auditadas (`user.delete`). A eliminação exige `ADMIN_DELETE_PASSWORD` no REST e no MCP; o último admin/RH **ativo** não pode ser eliminado, desativado nem despromovido (guarda atómica; admins/RH desativados não contam).
 - Clientes com obras (`409`) e obras com folhas de serviço ou atribuições de trabalhadores (`409`) não podem ser eliminados pela API. A API nunca desassocia obras nem remove atribuições ou histórico em silêncio; as eliminações bem-sucedidas ficam auditadas (`client.delete`, `project.delete`).
 - Sessões de login: cada login cria uma linha em `user_sessions`; o JWT guarda o `sid` e é revalidado em cada acesso. Sessões revogadas/expiradas/inexistentes não autenticam. Alterações de password, email, role ou desativação revogam as sessões (e incrementam `token_version`). Sessões antigas (sem `sid`) são aceites e adotadas de forma determinística enquanto o token for válido; `terminar todas as sessões` invalida também esses tokens via `token_version`.
-- Ações administrativas (incluindo as feitas por API key admin) ficam registadas em `audit_log` com ator, entidade, IP (`X-Real-IP`/último salto XFF) e detalhe sanitizado (sem passwords/tokens). O registo é consultável em `/hr/auditoria`.
+- Ações administrativas (incluindo as feitas por API key admin) ficam registadas em `audit_log` com ator, entidade, IP (`X-Real-IP`/último salto XFF) e detalhe sanitizado (sem passwords/tokens). O registo é consultável em `/hr/auditoria`. Na v10.13 passam também a ser auditadas a validação de folhas (`sheet.validate`, individual/em massa) e a eliminação de folhas/entradas (`sheet.delete`, `entry.delete`), com os campos operacionais relevantes (sem assinaturas nem tokens).
+- **Retenção (v10.13):** o cron agendado executa `retention.prune` no máximo uma vez por dia (365 dias para `audit_log`/`email_log`; 30 dias de carência para sessões e tokens expirados/usados) e regista a contagem em `audit_log`; a limpeza manual usa `scripts/prune-audit-log.mjs --all` (simulação por omissão). `POST /api/v1/trabalhadores` pode devolver `invite.pending:true`; o estado final do envio fica em `email_log`.
 - Password (v10.7): 10 a 128 caracteres e pelo menos 3 de 4 tipos (minúsculas, maiúsculas, números, símbolos); aplica-se em criação, convite/set-password, reset, alteração e `create-admin`. Contas existentes não são invalidadas até alterarem a password.
-- **Rate limiting:** 60 pedidos por minuto por IP (`X-Real-IP` ou último salto XFF; o primeiro XFF é ignorado); `429` com `Retry-After`.
+- **Rate limiting (v10.13):** chave `admin` 600 pedidos/minuto por id da chave; chave `read` e pedidos sem chave válida 60 pedidos/minuto por IP (`X-Real-IP` ou último salto XFF; o primeiro XFF é ignorado); `429` com `Retry-After`.
 - No modo local, os dados ficam no PostgreSQL da instalação; no modo cloud, a service role do Supabase fica apenas no servidor (nunca exposta ao cliente). Os endpoints administrativos de colaboradores (`POST`/`PATCH`/`DELETE` de trabalhadores, convites, reset e `PUT` de obras) e de clientes/obras (`POST`/`PATCH`/`DELETE` de clientes e obras) respondem `501` no modo cloud; os `GET /api/v1/clientes` e `GET /api/v1/obras` mantêm o ramo cloud anterior.
 - Nunca coloque API keys em código cliente, repositórios ou logs.

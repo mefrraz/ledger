@@ -59,6 +59,11 @@ export interface EmailSendMeta {
   actor?: Actor | null;
   /** Contexto operacional limitado (ex.: `{ user_id, source: "cron" }`). */
   context?: Record<string, unknown> | null;
+  /**
+   * Id de um registo `pending` em `email_log` a atualizar em vez de inserir
+   * (v10.13, entrega assincrona de convites).
+   */
+  emailLogId?: string | null;
 }
 
 export interface EmailServiceOptions {
@@ -161,6 +166,7 @@ export function createEmailService(
   ): Promise<SendResult> {
     const recipient = typeof message.to === "string" ? message.to.trim() : "";
     const subject = typeof message.subject === "string" ? message.subject : "";
+    const existingId = meta?.emailLogId ?? null;
     if (!transport) {
       await safeLog({
         type,
@@ -171,6 +177,7 @@ export function createEmailService(
         provider: kind,
         actor: meta?.actor ?? null,
         context: meta?.context ?? null,
+        existingId,
       });
       return { sent: false, skipped: true, reason: NOT_CONFIGURED_REASON };
     }
@@ -184,6 +191,7 @@ export function createEmailService(
         provider: kind,
         actor: meta?.actor ?? null,
         context: meta?.context ?? null,
+        existingId,
       });
       return { sent: false, skipped: true, reason: "Destinatário inválido." };
     }
@@ -199,6 +207,7 @@ export function createEmailService(
         provider: kind,
         actor: meta?.actor ?? null,
         context: meta?.context ?? null,
+        existingId,
       });
       throw error;
     }
@@ -214,6 +223,7 @@ export function createEmailService(
         messageId: result.messageId ?? null,
         actor: meta?.actor ?? null,
         context: meta?.context ?? null,
+        existingId,
       });
       return { sent: true, messageId: result.messageId };
     } catch (error) {
@@ -226,6 +236,7 @@ export function createEmailService(
         provider: kind,
         actor: meta?.actor ?? null,
         context: meta?.context ?? null,
+        existingId,
       });
       throw error;
     }

@@ -23,7 +23,10 @@ import { ConflictError, NotFoundError, ValidationError } from "@/lib/backend/err
 import { normalizeEmail, requireString, requireUuid } from "@/lib/backend/validation";
 import { getAuthService, type AuthService } from "@/lib/auth/service";
 import { getConfig, type AppConfig } from "@/lib/config";
-import { getEmailService, type EmailService } from "@/lib/email";
+import { getDb, type Database } from "@/lib/db";
+import { getEmailService, inviteEmail, type EmailService } from "@/lib/email";
+import { recordEmailLog, reservePendingEmailLog } from "@/lib/email-log";
+import { enqueueBackgroundTask } from "@/lib/background-queue";
 import type { InviteStatus, UserRole } from "@/lib/types";
 
 export interface EmployeeProject {
@@ -54,6 +57,21 @@ export interface InviteDelivery {
   sent: boolean;
   url: string | null;
   error?: string;
+  /**
+   * v10.13: `true` quando o convite foi colocado em fila para entrega em
+   * segundo plano (transporte configurado). A conta e o `url` ja existem; o
+   * estado final fica em `email_log` (`pending` -> `sent`/`failed`/`skipped`).
+   */
+  pending?: boolean;
+}
+
+export interface CreateEmployeeOptions {
+  /**
+   * Quando `true` e o transporte de email esta configurado, a entrega do
+   * convite e feita em segundo plano (nao bloqueia a resposta). Usado pelo
+   * `POST /api/v1/trabalhadores`. A importacao CSV mantem a entrega sincrona.
+   */
+  asyncInvite?: boolean;
 }
 
 export interface EmployeeListQuery {
@@ -90,7 +108,11 @@ export interface EmployeeAdminService {
     options?: { includeProjects?: boolean }
   ): Promise<EmployeeView | null>;
   getById(actor: Actor, id: string, options?: { includeProjects?: boolean }): Promise<EmployeeView>;
-  create(actor: Actor, input: CreateEmployeeInput): Promise<{ employee: EmployeeView; invite: InviteDelivery }>;
+  create(
+    actor: Actor,
+    input: CreateEmployeeInput,
+    options?: CreateEmployeeOptions
+  ): Promise<{ employee: EmployeeView; invite: InviteDelivery }>;
   update(
     actor: Actor,
     id: string,
@@ -108,6 +130,8 @@ export interface EmployeeAdminDeps {
   auth: AuthService;
   email: EmailService;
   config: AppConfig;
+  /** Executor da BD para o registo `pending` do convite assincrono. */
+  db?: Database;
 }
 
 type InviteKind = "invite" | "resend" | "reset";
@@ -147,6 +171,15 @@ function toEmployee(
 
 export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdminService {
   const { backend, auth, email, config } = deps;
+
+  function resolveDb(): Database | null {
+    if (deps.db) return deps.db;
+    try {
+      return getDb();
+    } catch {
+      return null;
+    }
+  }
 
   function inviteUrl(token: string): string {
     return `${config.appUrl}/auth/set-password?token=${encodeURIComponent(token)}`;
@@ -191,6 +224,68 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
       );
       return { sent: false, url, error: "Falha ao enviar email. Use o link para copiar." };
     }
+  }
+
+  /**
+   * Entrega nao bloqueante do convite de criacao (v10.13):
+   * 1. reserva um registo `pending` em `email_log` (se houver BD);
+   * 2. enfileira o envio numa fila FIFO em processo;
+   * 3. devolve imediatamente `{ sent:false, pending:true, url }`.
+   * O envio atualiza o mesmo registo para `sent`/`failed`/`skipped`.
+   */
+  async function queueInviteDelivery(args: {
+    token: string;
+    to: string;
+    fullName: string;
+    actor: Actor;
+    userId: string;
+  }): Promise<InviteDelivery> {
+    const url = inviteUrl(args.token);
+    const db = resolveDb();
+    const context = { source: "employees-admin", kind: "invite", user_id: args.userId };
+    const rendered = inviteEmail(config, { fullName: args.fullName, link: url });
+    let pendingId: string | null = null;
+    if (db) {
+      pendingId = await reservePendingEmailLog(db, {
+        type: "invite",
+        recipient: args.to,
+        subject: rendered.subject,
+        provider: email.kind,
+        actor: args.actor,
+        context,
+      });
+    }
+    enqueueBackgroundTask("employee-invite-email", async () => {
+      const meta = { actor: args.actor, context, emailLogId: pendingId };
+      try {
+        await email.sendInvite(
+          { to: args.to, fullName: args.fullName, token: args.token },
+          meta
+        );
+      } catch (error) {
+        // O servico de email ja registou `failed` quando tem sink; se nao
+        // atualizou o registo pending (ex.: sink ausente), garante-se aqui o
+        // estado final sem nunca registar o token nem o URL.
+        console.error(
+          "[employees-admin] falha ao enviar convite em segundo plano:",
+          error instanceof Error ? error.message : "erro"
+        );
+        if (db && pendingId) {
+          await recordEmailLog(db, {
+            type: "invite",
+            recipient: args.to,
+            subject: rendered.subject,
+            status: "failed",
+            error: error instanceof Error ? error.message : String(error),
+            provider: email.kind,
+            actor: args.actor,
+            context,
+            existingId: pendingId,
+          });
+        }
+      }
+    });
+    return { sent: false, pending: true, url };
   }
 
   async function loadInviteStates(
@@ -335,7 +430,7 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
       return buildEmployee(actor, profile, projects);
     },
 
-    async create(actor, input) {
+    async create(actor, input, options = {}) {
       requireAdmin(actor, { allowApiKeyAdmin: true, allowSystem: true });
       const body = input as Record<string, unknown>;
       const fullName = requireString(body.full_name, "full_name", { max: 200 });
@@ -364,14 +459,23 @@ export function createEmployeeAdminService(deps: EmployeeAdminDeps): EmployeeAdm
         project_ids: projectIds,
         reuse_existing: false,
       });
-      const delivery = await deliverInvite({
-        kind: "invite",
-        token: result.token,
-        to: result.user.email,
-        fullName: result.profile.full_name,
-        actor,
-        userId: result.user.id,
-      });
+      const delivery =
+        options.asyncInvite && email.configured
+          ? await queueInviteDelivery({
+              token: result.token,
+              to: result.user.email,
+              fullName: result.profile.full_name,
+              actor,
+              userId: result.user.id,
+            })
+          : await deliverInvite({
+              kind: "invite",
+              token: result.token,
+              to: result.user.email,
+              fullName: result.profile.full_name,
+              actor,
+              userId: result.user.id,
+            });
       const projectsMap = await loadProjectsMap(actor);
       const projects = sortProjects(
         projectIds

@@ -9,7 +9,7 @@
  * - notificações de submissão são geradas por triggers na BD (on_sheet_inserted
  *   / on_sheet_submitted), tal como no Supabase.
  */
-import { and, asc, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { Database } from "@/lib/db";
 import {
   clients,
@@ -39,6 +39,7 @@ import type {
 } from "../types";
 import { optionalDate, optionalTime, optionalUuid, requireDate, requireString, requireUuid } from "../validation";
 import { validateSheet } from "@/lib/utils";
+import { recordAudit } from "@/lib/audit";
 import type { DbExecutor } from "./executor";
 import { toProjectSummary, toWorkEntryDTO, toWorkSheetDTO } from "./mappers";
 
@@ -730,14 +731,45 @@ export async function deleteWorkSheet(db: DbExecutor, actor: Actor, id: string):
   } else {
     requireWrite(actor);
   }
+  const [entriesCount] = await db
+    .select({ n: count() })
+    .from(workEntries)
+    .where(eq(workEntries.sheetId, targetId));
   await db.delete(workSheets).where(eq(workSheets.id, targetId));
+  await recordAudit(db, {
+    actor,
+    action: "sheet.delete",
+    entityType: "work_sheet",
+    entityId: targetId,
+    details: {
+      worker_id: sheet.workerId,
+      week_start: sheet.weekStart,
+      status: sheet.status,
+      client: sheet.client,
+      work_number: sheet.workNumber,
+      entries_count: Number(entriesCount?.n ?? 0),
+    },
+  });
 }
 
 export async function validateWorkSheet(db: DbExecutor, actor: Actor, id: string): Promise<WorkSheetDTO> {
   requireWrite(actor);
   const targetId = requireUuid(id, "id");
-  await fetchSheetRow(db, targetId);
+  const sheet = await fetchSheetRow(db, targetId);
   await db.update(workSheets).set({ status: "reviewed" }).where(eq(workSheets.id, targetId));
+  await recordAudit(db, {
+    actor,
+    action: "sheet.validate",
+    entityType: "work_sheet",
+    entityId: targetId,
+    details: {
+      worker_id: sheet.workerId,
+      week_start: sheet.weekStart,
+      status_before: sheet.status,
+      status_after: "reviewed",
+      bulk: false,
+    },
+  });
   return getSheetWithExtras(db, targetId);
 }
 
@@ -749,7 +781,22 @@ export async function validateWorkSheets(db: DbExecutor, actor: Actor, ids: stri
     .update(workSheets)
     .set({ status: "reviewed" })
     .where(and(inArray(workSheets.id, uniqueIds), eq(workSheets.status, "submitted")))
-    .returning({ id: workSheets.id });
+    .returning({ id: workSheets.id, workerId: workSheets.workerId, weekStart: workSheets.weekStart });
+  for (const row of updated) {
+    await recordAudit(db, {
+      actor,
+      action: "sheet.validate",
+      entityType: "work_sheet",
+      entityId: row.id,
+      details: {
+        worker_id: row.workerId,
+        week_start: row.weekStart,
+        status_before: "submitted",
+        status_after: "reviewed",
+        bulk: true,
+      },
+    });
+  }
   return { count: updated.length };
 }
 
@@ -787,7 +834,22 @@ export async function deleteWorkEntry(db: DbExecutor, actor: Actor, id: string):
     .limit(1);
   if (rows.length === 0) throw new NotFoundError("Entrada não encontrada.");
   assertSheetAccess(actor, rows[0].sheet, "write");
+  const { entry, sheet } = rows[0];
   await db.delete(workEntries).where(eq(workEntries.id, targetId));
+  await recordAudit(db, {
+    actor,
+    action: "entry.delete",
+    entityType: "work_entry",
+    entityId: targetId,
+    details: {
+      sheet_id: sheet.id,
+      worker_id: sheet.workerId,
+      day: entry.day,
+      shift: entry.shift,
+      date: entry.date,
+      work_type: entry.workType,
+    },
+  });
 }
 
 /** Utilizado por relatórios/exportações: todas as entradas de várias folhas. */

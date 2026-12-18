@@ -151,6 +151,12 @@ async function main() {
     for (const def of sheetDefs) {
       const weekStart = isoDate(def.monday);
       const weekEnd = isoDate(addDays(def.monday, 5));
+      // v10.13: folhas submetidas recebem data de submissao (sabado, 17:00 UTC
+      // dessa semana); rascunhos ficam a null, alinhado com o backend/API.
+      const submittedAt =
+        def.status === "submitted"
+          ? new Date(`${isoDate(addDays(def.monday, 5))}T17:00:00.000Z`)
+          : null;
       const existing = await client.query(
         `SELECT id FROM work_sheets WHERE worker_id = $1 AND week_start = $2 AND project_id = $3`,
         [worker.id, weekStart, projectIds[project.name]]
@@ -160,9 +166,18 @@ async function main() {
         sheetId = existing.rows[0].id;
       } else {
         const inserted = await client.query(
-          `INSERT INTO work_sheets (worker_id, week_start, week_end, client, work_number, project_id, status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-          [worker.id, weekStart, weekEnd, "Cliente Demonstração A", project.number, projectIds[project.name], def.status]
+          `INSERT INTO work_sheets (worker_id, week_start, week_end, client, work_number, project_id, status, submitted_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+          [
+            worker.id,
+            weekStart,
+            weekEnd,
+            "Cliente Demonstração A",
+            project.number,
+            projectIds[project.name],
+            def.status,
+            submittedAt,
+          ]
         );
         sheetId = inserted.rows[0].id;
         createdSheets++;

@@ -58,7 +58,13 @@ ALTER TABLE "users" ADD COLUMN "email_verified_at" timestamp with time zone;--> 
 -- v10.7: contas existentes ficam verificadas (grandfathering) para não marcar
 -- toda a base como "não verificada". Contas novas começam a null e são
 -- verificadas por convite/set-password, reset ou link de verificação.
+-- v10.13: o trigger users_updated_at é suspenso durante o backfill para não
+-- alterar users.updated_at das contas existentes (tal como a migração 0004
+-- faz em work_sheets). Instalações já migradas com a versão anterior da 0003
+-- não são afetadas (a migração não volta a correr); ver docs/LOCAL.md.
+ALTER TABLE "users" DISABLE TRIGGER "users_updated_at";--> statement-breakpoint
 UPDATE "users" SET "email_verified_at" = COALESCE("created_at", now()) WHERE "email_verified_at" IS NULL;--> statement-breakpoint
+ALTER TABLE "users" ENABLE TRIGGER "users_updated_at";--> statement-breakpoint
 ALTER TABLE "email_verification_tokens" ADD CONSTRAINT "email_verification_tokens_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "user_sessions" ADD CONSTRAINT "user_sessions_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "idx_audit_log_created" ON "audit_log" USING btree ("created_at");--> statement-breakpoint

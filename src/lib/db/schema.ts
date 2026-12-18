@@ -214,7 +214,7 @@ export const emailLog = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    check("email_log_status_check", sql`${t.status} IN ('sent', 'failed', 'skipped')`),
+    check("email_log_status_check", sql`${t.status} IN ('pending', 'sent', 'failed', 'skipped')`),
     index("idx_email_log_created").on(t.createdAt),
     index("idx_email_log_status").on(t.status),
     index("idx_email_log_type").on(t.type),

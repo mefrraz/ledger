@@ -13,8 +13,12 @@ import type { Actor } from "@/lib/backend/authz";
 import { ForbiddenError, NotImplementedError, UnauthenticatedError } from "@/lib/backend/errors";
 import { getBackend } from "@/lib/backend";
 import { getConfig } from "@/lib/config";
-import { checkRateLimit } from "@/lib/rate-limit";
 import { getClientIpFromHeaders } from "@/lib/client-ip";
+import {
+  enforceApiIpRateLimit,
+  enforceApiKeyRateLimit,
+  extractBearerToken,
+} from "@/lib/api-key-rate-limit";
 import type { UserRole } from "@/lib/types";
 
 function assertLocalBackend(): void {
@@ -67,18 +71,26 @@ export async function requireActor(): Promise<Actor> {
   return actor;
 }
 
-/** Autentica API key via `Authorization: Bearer <key>` (com rate limit por IP). */
+/**
+ * Autentica API key via `Authorization: Bearer <key>` com o mesmo rate limit
+ * da API v1 (v10.13): admin 600/min por id da chave; read e pedidos sem chave
+ * valida 60/min por IP. Lanca `RateLimitError` (429) quando o limite e excedido.
+ */
 export async function getApiKeyActor(request: Request): Promise<Actor | null> {
   const ip = getClientIpFromHeaders(request.headers);
-  const rl = checkRateLimit(`api:${ip}`, 60, 60_000);
-  if (!rl.allowed) return null;
-
-  const authHeader = request.headers.get("authorization");
-  if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
-  const rawKey = authHeader.slice(7).trim();
-  if (!rawKey) return null;
+  const rawKey = extractBearerToken(request);
+  if (!rawKey) {
+    enforceApiIpRateLimit(ip);
+    return null;
+  }
   assertLocalBackend();
-  return getBackend().authenticateApiKey(rawKey);
+  const actor = await getBackend().authenticateApiKey(rawKey);
+  if (!actor || actor.kind !== "apiKey") {
+    enforceApiIpRateLimit(ip);
+    return null;
+  }
+  enforceApiKeyRateLimit(actor, ip);
+  return actor;
 }
 
 /** Ator do pedido: API key (Bearer) ou sessão de utilizador. */

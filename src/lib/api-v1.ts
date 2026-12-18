@@ -5,18 +5,23 @@
  * Erros sao lancados como BackendError e mapeados pelas rotas com
  * `toHttpError` (401/403/429/400/404/409/500, sem detalhes internos).
  */
-import { checkRateLimit } from "@/lib/rate-limit";
 import { getBackend } from "@/lib/backend";
 import { getClientIpFromHeaders } from "@/lib/client-ip";
+import {
+  API_V1_ADMIN_KEY_RATE_LIMIT,
+  API_V1_RATE_LIMIT,
+  enforceApiIpRateLimit,
+  enforceApiKeyRateLimit,
+  extractBearerToken,
+} from "@/lib/api-key-rate-limit";
 import type { Actor } from "@/lib/backend/authz";
 import {
   ForbiddenError,
-  RateLimitError,
   UnauthenticatedError,
   ValidationError,
 } from "@/lib/backend/errors";
 
-export const API_V1_RATE_LIMIT = { max: 60, windowMs: 60_000 } as const;
+export { API_V1_ADMIN_KEY_RATE_LIMIT, API_V1_RATE_LIMIT };
 
 export type ApiKeyActor = Extract<Actor, { kind: "apiKey" }>;
 
@@ -33,26 +38,29 @@ export function requestIp(request: Request): string {
 }
 
 /**
- * Autentica `Authorization: Bearer <API key>` com rate limit por IP
- * (60 pedidos/minuto). Com `admin: true`, exige role `admin` (chave `read`
- * recebe 403).
+ * Autentica `Authorization: Bearer <API key>` com rate limit (v10.13):
+ * - chave `admin`: 600 pedidos/minuto por id da chave;
+ * - chave `read`: 60 pedidos/minuto por IP;
+ * - pedidos sem chave/invalidos/revogados: 60 pedidos/minuto por IP.
+ * Com `admin: true`, exige role `admin` (chave `read` recebe 403).
  */
 export async function authenticateApiV1(
   request: Request,
   options: { admin?: boolean } = {}
 ): Promise<ApiKeyActor> {
   const ip = requestIp(request);
-  const rl = checkRateLimit(`api:${ip}`, API_V1_RATE_LIMIT.max, API_V1_RATE_LIMIT.windowMs);
-  if (!rl.allowed) {
-    throw new RateLimitError(Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1000)));
+  const rawKey = extractBearerToken(request);
+  if (!rawKey) {
+    enforceApiIpRateLimit(ip);
+    throw new UnauthenticatedError("Não autorizado.");
   }
 
-  const header = request.headers.get("authorization")?.trim() || "";
-  const match = /^Bearer\s+(.+)$/i.exec(header);
-  if (!match || !match[1].trim()) throw new UnauthenticatedError("Não autorizado.");
-
-  const actor = await getBackend().authenticateApiKey(match[1].trim());
-  if (!actor || actor.kind !== "apiKey") throw new UnauthenticatedError("Não autorizado.");
+  const actor = await getBackend().authenticateApiKey(rawKey);
+  if (!actor || actor.kind !== "apiKey") {
+    enforceApiIpRateLimit(ip);
+    throw new UnauthenticatedError("Não autorizado.");
+  }
+  enforceApiKeyRateLimit(actor, ip);
 
   if (options.admin && actor.role !== "admin") {
     throw new ForbiddenError("Permissão insuficiente: requer chave API admin.");

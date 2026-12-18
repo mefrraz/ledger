@@ -101,7 +101,11 @@ export async function POST(request: Request) {
     try {
       const actor = await authenticateApiV1(request, { admin: true });
       const body = await readJsonObject(request);
-      const { employee, invite } = await getEmployeeAdminService().create(actor, body);
+      // v10.13: com transporte de email configurado, o convite e entregue em
+      // segundo plano; a conta e o `invite.url` ficam disponiveis de imediato.
+      const { employee, invite } = await getEmployeeAdminService().create(actor, body, {
+        asyncInvite: true,
+      });
       return NextResponse.json(
         { ok: true, trabalhador: employee, invite },
         { status: 201, headers: NO_STORE_HEADERS }

@@ -15,7 +15,7 @@ import { auditLog, profiles, users } from "@/lib/db/schema";
 import { createLocalBackend } from "@/lib/backend/local";
 import type { Backend } from "@/lib/backend/types";
 import { SYSTEM_ACTOR, type Actor } from "@/lib/backend/authz";
-import { ConflictError, ForbiddenError } from "@/lib/backend/errors";
+import { ConflictError, ForbiddenError, RateLimitError } from "@/lib/backend/errors";
 import { resetRateLimits } from "@/lib/rate-limit";
 import { callToolLocal } from "@/app/api/mcp/local";
 import * as mcpRoute from "@/app/api/mcp/route";
@@ -24,10 +24,13 @@ import * as forgotPasswordRoute from "@/app/api/auth/forgot-password/route";
 import * as trabalhadoresRoute from "@/app/api/v1/trabalhadores/route";
 import * as clientesRoute from "@/app/api/v1/clientes/route";
 
-const mcpState = vi.hoisted(() => ({ actor: null as any }));
+const mcpState = vi.hoisted(() => ({ actor: null as any, error: null as Error | null }));
 
 vi.mock("@/lib/auth/session", () => ({
-  getApiKeyActor: async () => mcpState.actor,
+  getApiKeyActor: async () => {
+    if (mcpState.error) throw mcpState.error;
+    return mcpState.actor;
+  },
 }));
 
 // Evita carregar next-auth/next/server no ambiente Vitest (rotas de auth
@@ -113,6 +116,7 @@ describeDb("hardening v10.12: A1, M1, M4, M6 e M8", () => {
     resetRateLimits();
     ipSeq = 0;
     mcpState.actor = null;
+    mcpState.error = null;
     process.env.ADMIN_DELETE_PASSWORD = "delete-secret-123";
     process.env.EMAIL_TRANSPORT = "none";
 
@@ -605,6 +609,19 @@ describeDb("hardening v10.12: A1, M1, M4, M6 e M8", () => {
   // ── M8: MCP ────────────────────────────────────────────────────────────────
 
   describe("M8: MCP (eliminação com password e obras com cliente)", () => {
+    it("rate limit excedido no MCP devolve 429 com Retry-After (JSON-RPC -32029)", async () => {
+      mcpState.error = new RateLimitError(37, "Limite de pedidos excedido.");
+      try {
+        const res = await mcpPost({ jsonrpc: "2.0", id: 1, method: "ping" });
+        expect(res.status).toBe(429);
+        expect(res.headers.get("retry-after")).toBe("37");
+        const body = await res.json();
+        expect(body.error).toMatchObject({ code: -32029 });
+      } finally {
+        mcpState.error = null;
+      }
+    });
+
     it("tools/list exige password na eliminação e cliente_id nas obras", async () => {
       const res = await mcpPost({ jsonrpc: "2.0", id: 1, method: "tools/list" });
       expect(res.status).toBe(200);

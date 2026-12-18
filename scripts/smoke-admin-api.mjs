@@ -201,11 +201,15 @@ async function main() {
       "POST projects com client_id/client_name"
     );
     ok(
-      createdJson.invite.sent === EXPECT_SENT &&
-        typeof createdJson.invite.url === "string" &&
+      typeof createdJson.invite.url === "string" &&
         createdJson.invite.url.startsWith(`${API_BASE}/auth/set-password?token=`) &&
-        (EXPECT_SENT ? createdJson.invite.error === undefined : typeof createdJson.invite.error === "string"),
-      EXPECT_SENT ? "POST invite enviado (sent=true) + url" : "POST invite fallback sent=false + url"
+        createdJson.invite.sent === false &&
+        (EXPECT_SENT
+          ? createdJson.invite.pending === true && createdJson.invite.error === undefined
+          : createdJson.invite.pending === undefined && typeof createdJson.invite.error === "string"),
+      EXPECT_SENT
+        ? "POST invite em segundo plano (pending=true, sent=false) + url"
+        : "POST invite fallback sent=false + url"
     );
     const token0 = tokenFromUrl(createdJson.invite.url);
     ok(!JSON.stringify(createdJson.trabalhador).includes(token0), "token fora do objeto trabalhador");
@@ -928,6 +932,17 @@ async function main() {
       "rate limit 60/min -> 429 com Retry-After",
       `status=${limited.status}`
     );
+    // Chave admin: mais de 60 pedidos no mesmo IP continuam permitidos (limite por chave).
+    const adminRlIp = "10.99.77.79";
+    let adminRlOk = true;
+    for (let i = 0; i < 61; i++) {
+      const res = await call("GET", "/api/v1/trabalhadores", { key: adminKey, ip: adminRlIp });
+      if (res.status !== 200) {
+        adminRlOk = false;
+        break;
+      }
+    }
+    ok(adminRlOk, "rate limit admin: 61 pedidos no mesmo IP -> 200");
 
     console.log(`[smoke] OK: ${checks} verificacoes passaram contra ${API_BASE}`);
   } finally {

@@ -411,7 +411,7 @@ $COMPOSE config > /dev/null
 
    As migrações (`npm run db:migrate`) são aplicadas automaticamente pelo entrypoint antes de `npm start`.
 
-   A migração `0003_account_security_audit_email.sql` cria `user_sessions`, `email_verification_tokens`, `audit_log`, `email_log` e `users.email_verified_at`, e marca as contas existentes como verificadas (grandfathering). As sessões existentes (JWTs sem `sid`) continuam válidas e são adotadas automaticamente; ver a secção 14.
+   A migração `0003_account_security_audit_email.sql` cria `user_sessions`, `email_verification_tokens`, `audit_log`, `email_log` e `users.email_verified_at`, e marca as contas existentes como verificadas (grandfathering). As sessões existentes (JWTs sem `sid`) continuam válidas e são adotadas automaticamente; ver a secção 14. **v10.13:** o backfill de `email_verified_at` suspende o trigger `users_updated_at` para não alterar `users.updated_at` em instalações novas; instalações já migradas com a versão anterior da `0003` não são alteradas (a migração não volta a correr) e mantêm o `updated_at` que receberam nessa altura. **v10.13:** a migração `0005_email_log_pending_status.sql` alarga `email_log_status_check` para aceitar `pending` (estado do convite assíncrono); não altera dados existentes.
 
    A migração `0004_work_sheets_submitted_at.sql` adiciona `work_sheets.submitted_at` e preenche as folhas já `submitted`/`reviewed` com `COALESCE(updated_at, created_at)` (o `updated_at` das linhas existentes não muda). Ver a secção 15.
 
@@ -525,10 +525,10 @@ Alterar a agenda ou ativar/desativar no admin não requer restart nem redeploy. 
 
 ### Registo de emails (`/hr/emails/log`)
 
-- Todos os envios feitos pelo serviço de email (convites, reenvios, resets, verificação de email, notificações, digest, lembretes de domingo/sexta, resumos semanais e emails personalizados) ficam registados em `email_log`: tipo, destinatário, assunto, estado (`sent`/`failed`/`skipped`), erro seguro (sanitizado, sem tokens/URLs), provider (`smtp`/`gmail`/`json`/`none`), `message_id`, ator/contexto e data.
+- Todos os envios feitos pelo serviço de email (convites, reenvios, resets, verificação de email, notificações, digest, lembretes de domingo/sexta, resumos semanais e emails personalizados) ficam registados em `email_log`: tipo, destinatário, assunto, estado (`pending`/`sent`/`failed`/`skipped`), erro seguro (sanitizado, sem tokens/URLs), provider (`smtp`/`gmail`/`json`/`none`), `message_id`, ator/contexto e data. O estado `pending` existe desde a v10.13 e é usado pelo convite assíncrono do `POST /api/v1/trabalhadores` (o mesmo registo passa depois a `sent`/`failed`/`skipped`); a página `/hr/emails/log` filtra e mostra `Pendente`.
 - O registo nunca guarda tokens, links completos nem segredos; o token em claro só existe no email enviado e no URL de fallback devolvido ao admin.
 - Em `/hr/emails` (botão **Registo de emails**) ou diretamente em `/hr/emails/log` (admin/RH) pode filtrar por tipo, estado, destinatário e datas, com paginação; é apenas leitura. O link também está na navegação lateral (**Registo de emails**).
-- `email_log` não é apagado automaticamente; a limpeza é manual e opcional (ver secção 14).
+- `email_log` é abrangido pela retenção automática diária de 365 dias (v10.13) e pela limpeza manual (`scripts/prune-audit-log.mjs --all`); ver secção 14 e 18.
 
 ### Recuperação de password e convites
 
@@ -857,19 +857,23 @@ Esta secção descreve o comportamento introduzido na v10.7. Nada disto exige 2F
 
 - Tabela `audit_log`: `actor_type` (`user`, `apiKey`, `system`, `anonymous`), `actor_id`, `actor_email`, `actor_role`, `actor_label`, `action`, `entity_type`, `entity_id`, `details` (JSON limitado e sanitizado), `ip`, `user_agent`, `created_at`. `actor_id` não tem FK para preservar o histórico após eliminação de contas.
 - Helper central `src/lib/audit.ts` (`recordAudit`): nunca lança (falha de auditoria não quebra a operação), redige chaves sensíveis (`password`, `token`, `api_key`, `hash`, etc.), sanitiza tokens em URLs/Bearer e limita strings a 500 caracteres e o JSON a ~6 KB. Nunca guarda passwords nem tokens.
-- Eventos registados: login sucesso/falha (incluindo rate limit e conta desativada, quando possível), logout, revogação de sessão/todas as sessões, criar/alterar/desativar/reativar/eliminar utilizador, alteração de email/role, password (própria, admin, pedido de reset, reset concluído, ativação por convite), pedido/confirmação de verificação de email, convites (criação de código, uso, eliminação, criação/reenvio, pedido de reset/invite-link), clientes e obras (criar/alterar/eliminar e atribuições), definições de emails automáticos, execução manual do cron e operações administrativas feitas por API key admin (ator `apiKey` com id/nome da chave).
+- Eventos registados: login sucesso/falha (incluindo rate limit e conta desativada, quando possível), logout, revogação de sessão/todas as sessões, criar/alterar/desativar/reativar/eliminar utilizador, alteração de email/role, password (própria, admin, pedido de reset, reset concluído, ativação por convite), pedido/confirmação de verificação de email, convites (criação de código, uso, eliminação, criação/reenvio, pedido de reset/invite-link), clientes e obras (criar/alterar/eliminar e atribuições), definições de emails automáticos, execução manual do cron, operações administrativas feitas por API key admin (ator `apiKey` com id/nome da chave), validação de folhas (`sheet.validate`, com `bulk` verdadeiro/falso), eliminação de folhas (`sheet.delete`, com `entries_count`), eliminação de entradas (`entry.delete`) e retenção (`retention.prune`). Os eventos de folhas/entradas registam `worker_id`, semana, estado anterior/seguinte e dados operacionais da entrada, sem assinaturas nem tokens.
 - UI: `/hr/auditoria` (admin/RH, leitura apenas), com filtros por ação, ator (email/nome/id), data inicial/final, paginação (25 por página) e detalhe JSON expansível. Ações de clientes/obras/settings/cron/etc. são filtráveis pelo nome da ação.
-- **Retenção**: recomendada **365 dias**. Nada é apagado automaticamente nesta fase. Limpeza manual (simulação por omissão; só apaga com `--confirm`):
+- **Retenção (v10.13)**: `audit_log` e `email_log` são abrangidos por 365 dias; `user_sessions` expiradas/revogadas e tokens expirados/usados (`password_reset_tokens`, `email_verification_tokens`, `invite_tokens`) por 30 dias de carência. A execução **automática** corre no endpoint de cron do sidecar (`/api/cron/notify-emails`), no máximo uma vez por dia, independentemente da agenda/estado dos emails, e regista `retention.prune` com as contagens; `?force=1` não corre retenção. A limpeza **manual** usa o script abaixo (simulação por omissão; só apaga com `--confirm`):
 
   ```bash
   # Simular (não apaga)
   $COMPOSE run --rm app node scripts/prune-audit-log.mjs --days 365
-  # Apagar audit_log com mais de 365 dias (e opcionalmente email_log)
+  $COMPOSE run --rm app node scripts/prune-audit-log.mjs --all --days 365
+  # Apagar audit_log com mais de 365 dias (compatibilidade; só audit_log)
   $COMPOSE run --rm app node scripts/prune-audit-log.mjs --days 365 --confirm
-  $COMPOSE run --rm app node scripts/prune-audit-log.mjs --days 365 --confirm --include-email-log
+  # Apagar todas as categorias (audit_log, email_log, sessões e tokens)
+  $COMPOSE run --rm app node scripts/prune-audit-log.mjs --all --days 365 --confirm
+  # Carencias diferentes (por omissao 30 dias)
+  $COMPOSE run --rm app node scripts/prune-audit-log.mjs --all --session-grace-days 30 --token-grace-days 30 --confirm
   ```
 
-  Faça backup antes de limpezas; a operação é irreversível.
+  `--include-email-log`, `--include-sessions` e `--include-tokens` continuam disponíveis para escolher categorias; `--all` ativa as três. Faça backup antes de limpezas; a operação é irreversível. Nada foi apagado em produção nesta fase (a retenção automática só corre depois do deploy e do próximo ciclo do cron).
 
 ### Eliminar conta no painel
 
@@ -879,7 +883,7 @@ Esta secção descreve o comportamento introduzido na v10.7. Nada disto exige 2F
 
 ### Registo de emails e Reply-To
 
-- Tabela `email_log` e página `/hr/emails/log` (admin/RH, leitura apenas, filtros por tipo/estado/destinatário/datas, paginação). O serviço de email grava `sent`/`failed`/`skipped` em todas as tentativas (convites, resets, verificação, notificações, digest, lembretes, resumos e personalizados), com provider, `message_id`, ator/contexto e erro sanitizado. Nunca guarda tokens nem links completos.
+- Tabela `email_log` e página `/hr/emails/log` (admin/RH, leitura apenas, filtros por tipo/estado/destinatário/datas, paginação). O serviço de email grava `pending`/`sent`/`failed`/`skipped` em todas as tentativas (convites, resets, verificação, notificações, digest, lembretes, resumos e personalizados), com provider, `message_id`, ator/contexto e erro sanitizado. Nunca guarda tokens nem links completos. O estado `pending` (v10.13) só é usado no convite assíncrono do `POST /api/v1/trabalhadores`; os restantes envios mantêm `sent`/`failed`/`skipped` síncronos.
 - `EMAIL_REPLY_TO` (env/Compose/`.env.example`) é aplicado a todos os emails; o `.env` de produção não foi alterado por esta fase. Para `rh@eqx.pt` no From, ver a subsecção **SMTP** acima.
 
 ---
@@ -967,7 +971,67 @@ Correções aplicadas na mesma passagem, sem migração e sem alterar o `.env` n
 
 ---
 
-## 18. Notas e limitações atuais
+## 18. Fase v10.13: rate limit admin, convite não bloqueante, auditoria de folhas e retenção
+
+Esta secção descreve o comportamento introduzido na v10.13. Em produção nada foi executado, apagado, migrado ou reiniciado por esta fase; o deploy e a aplicação das migrações `0003` (corrigida) e `0005` ficam para o root, com confirmação do utilizador.
+
+### A2 - rate limit por chave API admin
+
+- **Chave `admin`**: 600 pedidos/minuto por **id da chave** (`api_keys.id`), independentemente do IP. É o limite para o bulk administrativo do DSH (por exemplo, 50 trabalhadores com ~4 chamadas cada). Chaves admin diferentes têm contadores independentes.
+- **Chave `read`**: 60 pedidos/minuto por IP (como antes).
+- **Sem chave, chave inválida ou revogada**: 60 pedidos/minuto por IP (a proteção contra força bruta mantém-se; o contador por chave só é incrementado depois de a chave ser autenticada e as tentativas inválidas contam no limite do IP).
+- Ao exceder: `429 RATE_LIMITED` com `Retry-After` (segundos). Na API v1 o header é aplicado por `toHttpError`; no MCP a resposta é `429` com JSON-RPC `-32029` e `Retry-After`.
+- O mesmo limite é aplicado em `authenticateApiV1` (API v1 local) e em `getApiKeyActor` (MCP e endpoints `folhas/[id]`, `validar`, `exportar`). O contador é em memória (instância única), pelo que em múltiplas réplicas é preciso rate limit no proxy/Redis. O IP continua a ser `X-Real-IP`/último salto XFF (A1).
+- Contrato detalhado em `docs/API.md` e `docs/MCP.md`.
+
+### M2 - convite não bloqueante no `POST /api/v1/trabalhadores`
+
+- Com transporte de email configurado (`smtp`/`gmail`/`json`), a conta e o `invite.url` são criados e a resposta `201` é imediata com `invite: { sent:false, pending:true, url }`. O envio é enfileirado numa fila FIFO em processo (`src/lib/background-queue.ts`) e executado por `setImmediate`, depois de a resposta ser devolvida; a fila é sequencial (uma ligação SMTP de cada vez) para não abrir dezenas de ligações num bulk.
+- `email_log`: é reservado um registo `pending` antes da resposta (migração `0005` alarga `email_log_status_check`); o envio atualiza o **mesmo** registo para `sent`/`failed`/`skipped` (`existingId`), com `message_id`/erro sanitizado. Se o processo reiniciar antes do envio, o registo fica `pending`; o convite pode ser reenviado (`resend-invite`) ou obtido com `invite-link`. O URL/token nunca é guardado em `email_log` nem em `audit_log`/logs.
+- Sem transporte (`EMAIL_TRANSPORT=none` ou `auto` sem SMTP/Gmail): mantém-se o caminho síncrono anterior (`sent:false`, `url`, `error`, `email_log` `skipped`, sem `pending`).
+- **Retries não duplicam**: `email` e `external_ref` continuam únicos; um retry com os mesmos dados devolve `409 CONFLICT` e não cria conta, convite nem email. Não foi adicionado `Idempotency-Key`; o DSH deve tratar `201` (mesmo com `pending:true`) como conta criada e `409` como já existente, consultando `GET /api/v1/trabalhadores?external_ref=...`/`invite-link` se o URL se tiver perdido.
+- O envio assíncrono aplica-se apenas ao `POST /api/v1/trabalhadores` (e ao `create(..., { asyncInvite: true })` do serviço); `resend-invite`, `reset-password`, `verify-email`, `invite-link` e a importação CSV continuam síncronos.
+- O DTO `trabalhador` não muda; `invite.pending` é aditivo. `email_log` e `/hr/emails/log` aceitam/filtram `pending`.
+
+### Auditoria de validação/eliminação de folhas e entradas
+
+- `sheet.validate` (validação individual e em massa; `details.bulk` verdadeiro/falso, `worker_id`, `week_start`, `status_before`, `status_after`);
+- `sheet.delete` (eliminação de folha; `worker_id`, `week_start`, `status`, `client`, `work_number`, `entries_count`);
+- `entry.delete` (eliminação de entrada; `sheet_id`, `worker_id`, `day`, `shift`, `date`, `work_type`).
+- O ator é o da operação (sessão admin/RH, chave API admin ou trabalhador quando aplicável); os detalhes são sanitizados pelo helper central e não incluem tokens nem assinaturas.
+
+### Seed e migrações `0003`/`0005`
+
+- `scripts/seed.mjs`: as folhas de demonstração submetidas recebem `submitted_at` (sábado 17:00 UTC da semana); os rascunhos ficam `null`. Bases de demonstração já semeadas antes desta correção mantêm `submitted_at` a `null` nessas folhas (o seed é idempotente e não reescreve folhas existentes); para as corrigir, apagar/recriar a base de demonstração ou submeter/validar de novo.
+- Migração `0003` (já commitada): o backfill de `email_verified_at` passa a suspender `users_updated_at` (à semelhança da `0004` em `work_sheets`), para não alterar `users.updated_at` em instalações novas. Instalações já migradas com a versão anterior da `0003` não são alteradas (a migração não volta a correr) e mantêm o `updated_at` que receberam nessa altura; não é feito restauro retroativo desse campo. O SQL da `0003` foi ajustado sem alterar o `when`/ordem no journal, pelo que bases já migradas não reexecutam a migração.
+- Migração `0005_email_log_pending_status.sql`: alarga o `CHECK` de `email_log.status` para `pending`; não altera dados. É a única migração nova da v10.13.
+
+### Retenção automática e manual
+
+- Serviço `src/lib/retention.ts`: `audit_log`/`email_log` > 365 dias; `user_sessions` expiradas/revogadas há > 30 dias; `password_reset_tokens`, `email_verification_tokens` e `invite_tokens` expirados/usados há > 30 dias (transação única; contagens devolvidas).
+- **Automática**: o endpoint `/api/cron/notify-emails` (chamado pelo sidecar a cada minuto) chama `maybeRunScheduledRetention` antes do cron de emails; corre no máximo uma vez por dia (dedupe pelo último `retention.prune` em `audit_log`) e regista `retention.prune` com contagens e limites. Uma falha de retenção é registada no log e não impede o cron de emails; `?force=1` não corre retenção.
+- **Manual**: `scripts/prune-audit-log.mjs` continua a simular por omissão e a só apagar com `--confirm`. Sem flags mantém o comportamento anterior (só `audit_log`); `--all` inclui `email_log`, `user_sessions` e tokens; `--include-email-log`, `--include-sessions`, `--include-tokens`, `--session-grace-days N` e `--token-grace-days N` permitem escolher/carecer. `--days` tem de ser >= 1 e as carências >= 0.
+- Os limites por omissão não são configuráveis por env nesta fase; se for necessário mudar, alterar as constantes em `src/lib/retention.ts` e os defaults do script.
+- Nada foi apagado em produção nesta fase; a retenção automática só atua depois do deploy e do primeiro ciclo do cron.
+
+### Contrato final para o DSH (v10.13)
+
+1. usar `Authorization: Bearer <chave admin>`; o limite passa a ser 600/min por chave (antes 60/min por IP);
+2. em `POST /api/v1/trabalhadores`, aceitar `201` com `invite.pending:true`/`sent:false` e usar `invite.url` se precisar do link; não esperar por `sent:true`;
+3. após timeout, não repetir cegamente: `409` significa conta/convite já existente; consultar por `external_ref` e, se necessário, pedir `invite-link`/`resend-invite`;
+4. `429` inclui `Retry-After` (segundos); respeitar antes de repetir;
+5. os restantes endpoints mantêm os contratos atuais (sem `pending`).
+
+### Testes e validação desta fase
+
+- Novo `src/__tests__/v113-ledger.integration.test.ts` (9 testes) em Postgres 16 descartável: A2 (600/min admin por chave, 60/min read e sem chave válida, `Retry-After`, independência por chave/IP), M2 (pending -> sent, sem transporte, envio controlado não bloqueante, falha SMTP -> failed, retry 409 sem duplicar), auditoria de folhas/entradas, retenção (política, idempotência diária, cron agendado) e seed com `submitted_at`.
+- `v107-scripts-migration.integration.test.ts`: `users.updated_at` preservado na `0003` e `prune-audit-log --all` (dry-run e confirmação, sessões/tokens/email).
+- `backend.integration.test.ts`: contagem de migrações atualizada para 6 e validação do estado `pending` em `email_log`.
+- Executado com Postgres 16 temporário descartável (contentor temporário removido no fim) e servidor temporário, nunca produção; `npm run build` e `scripts/smoke-admin-api.mjs` com `EMAIL_TRANSPORT=json`/`SMOKE_EXPECT_SENT=1` passaram 100 verificações (incluindo `invite.pending` no POST e 61 pedidos com chave admin no mesmo IP); `public/sw.js` revertido após o build.
+
+---
+
+## 19. Notas e limitações atuais
 
 - **Build:** a imagem usa `next start` (Node 20, `node_modules` de produção, `.next`, `public`, `drizzle/`, `scripts/`). O modo `output: standalone` não está ativado em `next.config.js`; pode ser adotado numa iteração futura para reduzir a imagem. O `next.config.js` não foi alterado por esta entrega.
 - **Scripts:** `db:migrate`, `db:seed` e `create-admin` são scripts `.mjs` puros (Node 20) e requerem apenas dependências de produção. O `db:generate` é de desenvolvimento.
@@ -978,14 +1042,15 @@ Correções aplicadas na mesma passagem, sem migração e sem alterar o `.env` n
 - **Alta disponibilidade:** instalação de nó único (Postgres local); não há replicação nem failover.
 - **Healthcheck:** depende de `/api/health`; se a rota não existir na versão em uso, o script tenta `/auth/login` e `/`.
 - **Primeiro arranque:** a base de dados é inicializada com a `POSTGRES_PASSWORD` do primeiro arranque; alterações posteriores no `.env` não a alteram sem intervenção na BD.
-- **v10.7 (âmbito e limites):** 2FA/TOTP/passkeys, SSO e o âmbito multi-RH (DSH #7) estão fora desta fase. O email não verificado não bloqueia login nem folhas; é um estado visível. A verificação de email e as sessões só existem no modo local; o modo cloud mantém o comportamento legado para essas áreas. A limpeza de `audit_log`/`email_log` é manual (scripts acima), não automática. A retenção de sessões é de 7 dias e o `last_seen` é atualizado a cada validação bem-sucedida; linhas de `user_sessions` expiradas/revogadas e tokens de verificação usados não são apagados automaticamente (podem ser limpos manualmente com SQL ou com o script de limpeza alargado numa fase futura). O email de verificação é enviado pelo transporte configurado; com `EMAIL_TRANSPORT=none` fica registado como `skipped` e o admin pode usar o link de fallback.
+- **v10.7 (âmbito e limites):** 2FA/TOTP/passkeys, SSO e o âmbito multi-RH (DSH #7) estão fora desta fase. O email não verificado não bloqueia login nem folhas; é um estado visível. A verificação de email e as sessões só existem no modo local; o modo cloud mantém o comportamento legado para essas áreas. A retenção de sessões é de 7 dias (cookie) e o `last_seen` é atualizado a cada validação bem-sucedida; desde a v10.13, `audit_log`/`email_log` têm retenção automática diária de 365 dias e as sessões/tokens expirados ou usados são limpos com 30 dias de carência (secção 18). O email de verificação é enviado pelo transporte configurado; com `EMAIL_TRANSPORT=none` fica registado como `skipped` e o admin pode usar o link de fallback.
 - **v10.8 (âmbito e limites):** os novos campos da API (`submitted_at`, `hours`, `worker.external_ref`, `project`) e a página `/hr/folhas/[id]` só existem no modo local; o modo cloud legado mantém a resposta anterior e a página responde `404`. A página não substitui o dashboard nem acrescenta validação/edição. `since` usa a data efetiva `COALESCE(submitted_at, updated_at, created_at)`, pelo que uma folha antiga validada recentemente não entra numa janela `since` posterior à submissão. `hours` é arredondado a 2 casas e nunca é negativo. O mapeamento para colaboradores no DSH depende de `worker.external_ref = employee.eqx_id`; não é feito por email.
 - **v10.10 (âmbito e limites):** o CRUD de clientes/obras na API só existe no modo local (cloud: `501` e `GET` legado). A unicidade do nome de cliente é validada no backend (transação com advisory lock), sem índice único na BD; duplicados legados não são renomeados. `POST`/`PATCH` de obras exigem `client_id` de cliente existente (não é possível desassociar via API v1); `PATCH` de obras não devolve `409` (não há unicidade de nome/número de obra). Eliminar uma obra com folhas/atribuições exige removê-los primeiro, o que pode perder histórico.
 - **v10.12 (âmbito e limites):** a importação CSV, a monitorização e o health estendido só existem no modo local; o modo cloud mantém o comportamento legado (`501` na importação; health sem `checks`/`cron`). A importação é sequencial e não atualiza contas existentes; contas existentes ou duplicadas ficam em erro individual. O alerta de cron é enviado no máximo uma vez por sequência de falhas (3 execuções agendadas consecutivas com `error`/`partial`) e não é repetido enquanto o SMTP estiver em baixo; não há alerta por SMS/push nem integração com serviços externos. O estado do cron no health é informativo e não altera o estado do contentor. Não há migração nem alteração ao `.env`, DSH, n8n ou backup externo; backup/restauro de produção e e2e são executados externamente pelo root, conforme a secção 8. **Hardening:** A1/M6 aplicam-se a todo o modo local (cloud legado mantém a resolução de IP/validação antigas); M1/M4 aplicam-se ao backend local (modo cloud não tem guardas equivalentes); M8 aplica-se ao MCP local. A validação M4 é aplicada a partir desta versão: folhas legadas com horários inválidos/sobrepostos passam a ser rejeitadas quando forem atualizadas (corrigir as entradas nesses casos). A resolução de IP confia no proxy (NPM): com a porta da app exposta diretamente, `X-Real-IP`/`X-Forwarded-For` podem ser falsificados.
+- **v10.13 (âmbito e limites):** o rate limit por chave admin e o convite assíncrono só existem no modo local (o cloud legado mantém o comportamento anterior); o contador é em memória e a fila de convites é em processo (não sobrevive a um reinício). `POST /api/v1/trabalhadores` pode devolver `invite.pending:true`; não há `Idempotency-Key` (retries devolvem `409`), pelo que a adaptação do bulk do DSH é externa. A retenção automática depende do sidecar estar a correr e corre no máximo uma vez por dia; os limites (365/365/30/30) não são configuráveis por env. A limpeza de `audit_log`/`email_log` é irreversível após 365 dias. As migrações `0003` (ajuste de trigger) e `0005` (`pending`) só são aplicadas no deploy; bases já migradas com a `0003` antiga mantêm o `users.updated_at` desse backfill. 2FA/permissões multi-RH/Monday/push e SSO continuam fora; `rh@eqx.pt` no `From` continua dependente de SMTP autenticado de `mail.eqx.pt`/SPF/DKIM/DMARC.
 
 ---
 
-## 19. Checklist pós-instalação
+## 20. Checklist pós-instalação
 
 - [ ] `deploy/local/.env` criado, com `chmod 600`, segredos fortes e `APP_URL` correto.
 - [ ] `deploy/local/data/postgres` e `deploy/local/data/storage` criados; permissões do storage ajustadas (UID 1001).
@@ -1003,3 +1068,4 @@ Correções aplicadas na mesma passagem, sem migração e sem alterar o `.env` n
 - [ ] v10.10: `POST`/`PATCH`/`DELETE /api/v1/clientes` e `/api/v1/obras` testados com chave `admin` (`read` -> `403`), `DELETE` com obras/folhas/atribuições devolve `409`, `GET` devolve contagens/pesquisa/ordenação, operações visíveis em `/hr/auditoria` e confirmação de que não é necessária migração.
 - [ ] v10.12: `/hr/users/import` acessível como admin/RH (worker redirecionado), modelo CSV descarrega, pré-visualização não escreve, confirmação cria contas com `external_ref`/obras e convite (ou link de fallback), reenvio não duplica e auditoria `import.workers` visível; `/hr/monitorizacao` mostra transporte/cron/falhas/alertas; `GET /api/health` devolve `checks`/`cron` sem segredos e sem 503 por falha de cron; `cron.run.alert`/`cron_alert` verificados com transporte funcional e em baixo; backup pré-deploy e restauro de validação feitos fora de produção.
 - [ ] Hardening v10.12: proxy configura `X-Real-IP`/`X-Forwarded-For` e a porta da app não está exposta diretamente; rate limit/auditoria usam o IP real (não o primeiro XFF); dois admins ativos não podem ser ambos removidos em concorrência e um admin desativado não conta; entradas com `start>=end`, duplicadas ou sobrepostas são rejeitadas com `400`; `http://`, `/\host` e hosts locais/privados são rejeitados em `logo_url`; `apagar_trabalhador`/lote MCP exigem `ADMIN_DELETE_PASSWORD` e devolvem erros por item; `criar_obra`/`editar_obra` MCP exigem/mantêm cliente existente.
+- [ ] v10.13: migrações `0003` (ajuste de trigger, sem efeito em bases já migradas) e `0005` (`email_log.status pending`) aplicadas; `POST /api/v1/trabalhadores` com chave admin devolve `invite.pending` e o convite atualiza `email_log` de `pending` para `sent`/`failed`; o bulk do DSH usa a chave `admin` e trata `409`/`Retry-After`; `/hr/emails/log` mostra `Pendente`; validação/eliminação de folhas e entradas aparece em `/hr/auditoria` (`sheet.validate`, `sheet.delete`, `entry.delete`); o cron diário regista `retention.prune` e a limpeza manual `--all` foi simulada; `scripts/seed.mjs` preenche `submitted_at`.

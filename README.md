@@ -8,7 +8,7 @@ Plataforma de gestão de folhas de serviço semanais, preparada para instalaçã
 
 A aplicação é genérica e **white-label**: a marca (nome, logótipo, favicon e cores) é definida por variáveis de ambiente e ficheiros em `public/`. O repositório é entregue com a marca neutra **Ledger**, sem referências a empresas, domínios ou serviços externos.
 
-**Versão atual:** v10.12 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
+**Versão atual:** v10.13 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
 
 > **Método oficial de instalação:** Docker Compose. Ver o guia completo em [`docs/LOCAL.md`](docs/LOCAL.md).
 
@@ -100,6 +100,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Dashboard | Estatísticas, submissões e pendentes |
 | Gestão de utilizadores | Criar, editar, eliminar e convidar |
 | Importar trabalhadores (v10.12) | `/hr/users/import`: modelo CSV, mapeamento de colunas, pré-visualização, confirmação parcial/idempotente, convites ou links de fallback e resultado por linha; limite 500 linhas/2 MB |
+| Retenção de dados (v10.13) | Limpeza diária automática no cron do sidecar de `audit_log`/`email_log` (> 365 dias), sessões expiradas/revogadas e tokens expirados/usados (> 30 dias); simulação e limpeza manual via `scripts/prune-audit-log.mjs --all` |
 | Sessões de login | Listar sessões por utilizador e revogar uma ou todas em `/hr/users/[id]` (JWT revalidado na BD) |
 | Estado da conta e segurança | Estado da conta na API (`onboarded`, `last_login_at`, `invite_status`, `last_invite_at`, `email_verified_at`); política de password (10 a 128, 3 de 4 tipos) |
 | Verificação de email | `email_verified_at`, tokens de uso único (24 h), página `/auth/verify-email`, reenvio pelo admin/trabalhador; o login não é bloqueado por email não verificado |
@@ -111,7 +112,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Deep link da folha | `/hr/folhas/[id]` (admin/RH): trabalhador, semana, horas, estado, empresa/obra, entradas e link para a ficha do trabalhador; leitura apenas, 404 para inexistente, sem acesso a workers |
 | Obras e clientes | CRUD completo no painel e na API REST admin; nome de cliente único; eliminação bloqueada com `409` se houver obras, folhas ou atribuições |
 | Emails | Templates, envio em massa e lembretes |
-| Registo de emails | Tentativas de envio (`sent`/`failed`/`skipped`), provider, erro seguro e ator/contexto em `/hr/emails/log` |
+| Registo de emails | Tentativas de envio (`pending`/`sent`/`failed`/`skipped`), provider, erro seguro e ator/contexto em `/hr/emails/log` |
 | Emails automáticos | Agenda cron configurável, ativar/desativar, pré-visualização, estado do transporte e última execução em `/hr/settings` |
 | Monitorização (v10.12) | `/hr/monitorizacao`: transporte, última execução do cron, falhas consecutivas, últimos envios falhados (`email_log`), contagens das últimas 24 h e alertas `cron.run.alert`; alerta por email único após 3 falhas agendadas consecutivas, sem loops com SMTP em baixo |
 | API Keys | Chaves para API REST e MCP |
@@ -125,13 +126,13 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 | Folhas na API (v10.8) | `GET /api/v1/folhas` com `submitted_at`, `updated_at`, `hours`, `worker.external_ref` e `project` (`client_id`/`client_name`); filtros `status`, `week_start`, `since`, `limit` (máx. 200) e `offset`; resposta mais recente primeiro |
 | Clientes e obras na API (v10.10) | `POST`/`PATCH`/`DELETE /api/v1/clientes` e `POST`/`PATCH`/`DELETE /api/v1/obras` com chave `admin` (`read` -> `403`), validações, `no-store`, auditoria e guardas de eliminação (`409`); corpo `{ok:true, cliente|obra}` e erros `{error, code}` |
 | Listagem de clientes/obras | `GET /api/v1/clientes` e `GET /api/v1/obras` mantêm os campos atuais e acrescentam `projects_count`/`sheets_count`, `updated_at`, `q`, `sort`/`order` e (`obras`) `client_id`; ordenação por omissão mantém-se por nome |
-| Administração de colaboradores | `POST`/`PATCH`/`DELETE /api/v1/trabalhadores`, `resend-invite`, `reset-password`, `invite-link`, `obras`; chave `admin` |
+| Administração de colaboradores | `POST`/`PATCH`/`DELETE /api/v1/trabalhadores`, `resend-invite`, `reset-password`, `invite-link`, `obras`; chave `admin`. Em `POST /api/v1/trabalhadores` com email configurado, a resposta é imediata e o convite é entregue em segundo plano (`invite.pending=true`; `email_log` `pending` -> `sent`/`failed`/`skipped`) |
 | Contas e obras | Criar conta (email pode ser diferente do email de RH), alterar email (marca não verificado e envia verificação), desativar/reativar, reenviar convite, reset, verificar email (`verify-email`), atribuir obras; `external_ref` único para ligar a sistemas externos |
 | Estado da conta | `GET /api/v1/trabalhadores`, `?external_ref=` e `/:id` expõem `onboarded`, `last_login_at`, `invite_status` (`ativo`/`pendente`/`expirado`/`usado`/`sem_convite`), `last_invite_at`, `email_verified_at` e `created_at` sem quebrar campos atuais |
 | Leitura de obras | `GET /api/v1/trabalhadores?include=projects` e `GET /api/v1/obras` com `client_id`/`client_name` |
 | Servidor MCP | `/api/mcp` com ferramentas tipadas para clientes MCP |
 | API keys | Hash SHA-256, revogáveis e com permissões por role |
-| Rate limiting | 60 pedidos por minuto por IP |
+| Rate limiting (v10.13) | Chave `admin`: 600 pedidos/minuto por id da chave; chave `read` e pedidos sem chave válida: 60/minuto por IP; `429` com `Retry-After` |
 | Health estendido (v10.12) | `GET /api/health` mantém 200/503 e acrescenta `checks` (`db`/`email`/`cron`) e `cron` (`last_run_*`, `consecutive_failures`, `stale`, `state`), sem segredos; falha de cron não devolve 503 |
 
 ### Email, convites e fallback
@@ -299,7 +300,7 @@ docs/
 - Nenhum segredo faz parte do repositório; `.env*` está no `.gitignore`, com exceção dos exemplos `.env.local.example` e `deploy/local/.env.example`.
 - Sessões de login registadas em `user_sessions`, revalidadas em cada acesso e revogáveis (uma ou todas) no painel; JWTs legados sem `sid` são adotados sem forçar logout em massa.
 - Password: 10 a 128 caracteres e pelo menos 3 de 4 tipos (minúsculas, maiúsculas, números, símbolos); contas existentes não são invalidadas até alterarem a password.
-- Auditoria central em `audit_log` (`/hr/auditoria`, leitura apenas) com detalhe sanitizado; retenção recomendada de 365 dias e limpeza manual via `scripts/prune-audit-log.mjs`.
+- Auditoria central em `audit_log` (`/hr/auditoria`, leitura apenas) com detalhe sanitizado; inclui validação/eliminação de folhas e eliminação de entradas (`sheet.validate`, `sheet.delete`, `entry.delete`) e execuções de retenção (`retention.prune`). Retenção automática diária (365 dias para `audit_log`/`email_log`; 30 dias de carência para sessões e tokens expirados/usados) no cron do sidecar e limpeza manual via `scripts/prune-audit-log.mjs --all`.
 - IP do cliente atrás do proxy (`X-Real-IP` do NPM ou último salto válido de `X-Forwarded-For`; o primeiro XFF é ignorado) em rate limit e auditoria; a app deve ficar atrás do reverse proxy.
 - Último admin/RH **ativo** protegido de forma atómica (admins/RH desativados não contam); eliminação exige `ADMIN_DELETE_PASSWORD` no REST e no MCP.
 - Horários/entradas validados no servidor (`start<end`, sem duplicados dia/turno nem sobreposição manhã/tarde); `logo_url` só aceita `https://` público ou caminho local seguro (`http://`, `/\host`, IPs/hosts locais e credenciais rejeitados).
@@ -311,6 +312,19 @@ docs/
 ---
 
 ## Versão e estado
+
+### v10.13 (18/12/2026)
+
+- **A2 - rate limit por chave API admin**: a API v1 passa a limitar a chave `admin` a **600 pedidos/minuto por id da chave** (`api_keys.id`), sem depender do IP; a chave `read`, os pedidos sem chave e as chaves inválidas/revogadas mantêm **60 pedidos/minuto por IP**. O limite é aplicado depois da autenticação da chave (as tentativas inválidas continuam limitadas por IP) e o excesso devolve `429 RATE_LIMITED` com `Retry-After`. O mesmo limite aplica-se ao MCP e aos endpoints v1 que usam `getApiKeyActor`; o MCP devolve `429` com `Retry-After` em vez de `401`. Contador em memória (instância única), como antes. Contrato em `docs/API.md` e `docs/MCP.md`.
+- **M2 - convite não bloqueante no `POST /api/v1/trabalhadores`**: com transporte de email configurado, a conta e o `invite.url` são criados e a resposta `201` é imediata com `invite: { sent: false, pending: true, url }`; o envio é enfileirado (fila FIFO em processo, sequencial para não abrir dezenas de ligações SMTP) e atualiza o mesmo registo de `email_log` (`pending` -> `sent`/`failed`/`skipped`). Sem transporte configurado, o comportamento anterior mantém-se (`sent:false`, `url` e `error`, registo `skipped` síncrono). O `email_log` ganha o estado `pending` (migração `0005`, atualização do filtro/etiqueta em `/hr/emails/log`). Retries com o mesmo `email`/`external_ref` continuam a devolver `409` sem duplicar conta, convite ou email; a importação CSV mantém a entrega síncrona.
+- **Auditoria de folhas e entradas**: validação individual e em massa de folhas (`sheet.validate`, com `bulk`), eliminação de folhas (`sheet.delete`, com `entries_count`) e eliminação de entradas (`entry.delete`) ficam registadas em `audit_log` com trabalhador, semana, estado anterior/seguinte e ator (incluindo chave API admin), sem tokens nem dados sensíveis.
+- **Seed e migração `0003`**: o `scripts/seed.mjs` preenche `work_sheets.submitted_at` nas folhas de demonstração submetidas (sábado 17:00 UTC da semana; rascunhos a `null`). A migração `0003` passa a suspender o trigger `users_updated_at` durante o backfill de `email_verified_at`, para não alterar `users.updated_at` em instalações novas; a `0003` mantém a posição/`when` no journal, pelo que bases já migradas não a reexecutam e mantêm o `users.updated_at` desse backfill (documentado em `docs/LOCAL.md`). Migração nova: `0005` (estado `pending` em `email_log`).
+- **Retenção automática e manual**: novo serviço `src/lib/retention.ts` e comando manual `scripts/prune-audit-log.mjs --all` (simulação por omissão; só apaga com `--confirm`), com os mesmos limites: `audit_log` e `email_log` > 365 dias; `user_sessions` expiradas/revogadas e tokens (`password_reset_tokens`, `email_verification_tokens`, `invite_tokens`) expirados/usados há > 30 dias. O endpoint `/api/cron/notify-emails` (chamado pelo sidecar a cada minuto) executa a retenção no máximo uma vez por dia, independentemente da agenda/estado dos emails, registando `retention.prune` em `audit_log`; `?force=1` não corre retenção. Nada foi apagado em produção nesta fase.
+- **Documentação e contrato DSH**: `docs/API.md` atualizado com o rate limit, o contrato de `invite.pending` e a recomendação para o bulk do DSH (usar chave `admin`, aceitar `pending:true` como conta criada, não esperar por `sent:true`, tratar `409` como conta já existente e usar `GET /api/v1/trabalhadores?external_ref=` ou `invite-link` se o URL se tiver perdido). `docs/LOCAL.md` ganha a secção 18 (v10.13) e o README mantém SSO/`rh@eqx.pt` como pendentes.
+- **Testes**: 233 testes (25 ficheiros), incluindo novos testes de integração em Postgres 16 descartável (`v113-ledger.integration.test.ts`) para o rate limit por chave/por IP e `Retry-After`, `invite.pending` com `email_log` `pending` -> `sent`/`failed` e retry `409`, ausência de transporte, auditoria de folhas/entradas, retenção (política, idempotência diária e cron agendado) e seed com `submitted_at`; `v107-scripts-migration` cobre `users.updated_at` na `0003` e `--all` no script de limpeza; `backend.integration` confirma as 6 migrações e o estado `pending` em `email_log`; `security-hardening` cobre o `429` do MCP com `Retry-After`. `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` e smoke HTTP local (100 verificações, `EMAIL_TRANSPORT=json`, incluindo `invite.pending` e 61 pedidos com chave admin) executados com BD/servidor temporários.
+- **Sem alterações externas**: não foram tocados `.env`, DSH, n8n, `eqx_hr`, Paperless, backup externo nem contentores de produção; não foi feito commit, tag, push, build Docker, deploy ou reinício de `ledger-*` nesta fase.
+
+**Fora do âmbito v10.13:** idempotência forte por `Idempotency-Key` no Ledger (retries continuam a devolver `409`); envio assíncrono noutros emails (resend/reset/verificação e importação CSV continuam síncronos); 2FA/permissões multi-RH/Monday/push; SSO e `rh@eqx.pt` continuam pendentes. A adaptação do bulk do DSH ao contrato `invite.pending`, `429`/`Retry-After` e `409` foi feita na v10.13 do bundle DSH.
 
 ### v10.12 (18/12/2026)
 
@@ -384,14 +398,15 @@ docs/
 - **Remetente `rh@eqx.pt`**: o envio pelo Gmail usa o endereço Gmail no `From` por causa do DMARC de eqx.pt; para mostrar `rh@eqx.pt` é preciso SMTP autenticado de `mail.eqx.pt` (password da caixa), "Send through your own mail server" no Gmail, ou ajuste de SPF/DKIM/DMARC. A v10.7 permite `EMAIL_REPLY_TO=rh@eqx.pt` e suporta `EMAIL_FROM` com `rh@eqx.pt` quando `EMAIL_TRANSPORT=smtp` aponta para `mail.eqx.pt`; as credenciais continuam a ser configuradas no `.env`. Ver `GUIA-SMTP-LEDGER.md` na instalação.
 - **2FA/TOTP/passkeys e SSO**: fora do âmbito v10.7; ficam para fase posterior.
 - **Verificação de email como bloqueio**: v10.7 expõe estado/aviso e reenvio; não bloqueia login nem folhas. Funcionalidades sensíveis podem exigir email verificado numa fase futura.
-- **Limpeza de auditoria/email log**: manual (`scripts/prune-audit-log.mjs`), não agendada nem executada nesta fase.
 - **Sincronização Monday**: desenho Monday-first (webhook + reconciliação) documentado; implementação pendente.
 - **Testes de browser**: Playwright preparado, mas sem execução e2e num browser real no servidor.
 - **Modo cloud**: preservado e compilado, sem validação contra Supabase real.
-- **Múltiplas réplicas**: rate limit em memória; usar Redis/proxy se houver mais de uma instância.
+- **Múltiplas réplicas**: rate limit em memória (incluindo o contador por chave API admin); usar Redis/proxy se houver mais de uma instância.
 - **Eliminar conta no DSH**: a interface de Colaboradores do DSH usa desativar/reativar; no Ledger, `/hr/users/[id]` já permite eliminar (com `ADMIN_DELETE_PASSWORD` e guardas para contas com folhas/obras) ou desativar.
 - **Importação CSV e monitorização no modo cloud**: a importação, a página `/hr/monitorizacao` e os campos `checks`/`cron` do health só existem no modo local; o cloud mantém `501` e a resposta anterior do health.
-- **Importação CSV (limites operacionais)**: as linhas são processadas sequencialmente (uma conta e um convite por linha), pelo que lotes grandes podem demorar; a importação não atualiza contas existentes nem associa contas por email; contas existentes e duplicados ficam em erro individual. O e2e/backup de produção é externo e não foi executado por esta fase.
+- **Importação CSV (limites operacionais)**: as linhas são processadas sequencialmente (uma conta e um convite por linha, com envio síncrono), pelo que lotes grandes podem demorar; a importação não atualiza contas existentes nem associa contas por email; contas existentes e duplicados ficam em erro individual. O e2e/backup de produção é externo e não foi executado por esta fase.
+- **Convites assíncronos (v10.13, limites)**: a entrega em segundo plano é best-effort numa fila em processo (não sobrevive a um reinício do contentor). Se o processo terminar antes do envio, o `email_log` fica `pending` e o convite pode ser reenviado (`resend-invite`) ou obtido por `invite-link`; o URL/token nunca é guardado em `email_log`. O envio é sequencial (uma ligação SMTP de cada vez) e só o `POST /api/v1/trabalhadores` é não bloqueante; `resend-invite`, `reset-password`, `verify-email` e a importação CSV continuam a enviar de forma síncrona. Retries após timeout devolvem `409` (não há `Idempotency-Key`); o DSH deve usar a chave `admin` e aceitar `invite.pending`.
+- **Retenção (v10.13, limites)**: a execução automática é feita no cron do sidecar (uma vez por dia, deduplicada por `retention.prune` em `audit_log`); se o sidecar estiver parado não corre. Os valores (365/365/30/30 dias) não são configuráveis por ambiente nesta fase; a limpeza manual usa `scripts/prune-audit-log.mjs` com `--all --confirm`. A retenção de `audit_log`/`email_log` pode remover registos necessários a investigação posterior a 365 dias; faça backup antes de limpezas manuais.
 - **Alertas de cron**: um único email por sequência de 3 falhas agendadas consecutivas, apenas com transporte configurado; com o SMTP em baixo o alerta fica registado em `audit_log`/`email_log` (falha) e não é repetido. O `state` do cron no `/api/health` é informativo e não altera o estado do contentor.
 - **Hardening v10.12**: A1/M6 aplicam-se ao modo local (o cloud legado mantém a resolução de IP/validação antigas); M1/M4 aplicam-se ao backend local (o cloud não tem guardas equivalentes); M8 aplica-se ao MCP local. Entradas legadas com horários inválidos/sobrepostos passam a ser rejeitadas quando a folha for atualizada (corrigir/remover a entrada). A confiança no `X-Real-IP`/`X-Forwarded-For` depende do proxy (NPM): a porta da app não deve estar exposta diretamente, sob pena de falsificação de IP. O limite de 3 falhas/1 alerta e a validação de entradas são deliberadamente simples; não há migração de dados legados.
 

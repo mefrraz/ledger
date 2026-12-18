@@ -198,11 +198,11 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
     ]);
 
     const migrations = await conn.pool.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations");
-    expect(migrations.rows[0].n).toBe(5);
+    expect(migrations.rows[0].n).toBe(6);
     // Terceira execução: idempotente.
     await migrate(db, { migrationsFolder: path.resolve(process.cwd(), "drizzle") });
     const migrationsAfter = await conn.pool.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations");
-    expect(migrationsAfter.rows[0].n).toBe(5);
+    expect(migrationsAfter.rows[0].n).toBe(6);
 
     const triggers = await conn.pool.query<{ tgname: string }>(
       "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname"
@@ -257,6 +257,17 @@ describeDb("integração: Postgres local (Drizzle, backend, auth, storage, cron)
     ).rejects.toThrow();
     await expect(
       conn.pool.query(`UPDATE work_sheets SET status = 'aprovada' WHERE id = $1`, [sheet.rows[0].id])
+    ).rejects.toThrow();
+    // v10.13: email_log aceita `pending` (convite assincrono) e rejeita estados desconhecidos.
+    await conn.pool.query(
+      `INSERT INTO email_log (type, recipient, subject, status, provider)
+       VALUES ('invite', 'pending@example.com', 'Convite', 'pending', 'json')`
+    );
+    await expect(
+      conn.pool.query(
+        `INSERT INTO email_log (type, recipient, subject, status, provider)
+         VALUES ('invite', 'bad@example.com', 'Convite', 'desconhecido', 'json')`
+      )
     ).rejects.toThrow();
     expect(client.rows).toHaveLength(1);
   });

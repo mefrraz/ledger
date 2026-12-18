@@ -4,6 +4,8 @@ import nodemailer from "nodemailer";
 import { startOfWeek, subDays, format } from "date-fns";
 import { runManualCron, runScheduledCron } from "@/lib/cron/automation";
 import { toHttpError } from "@/lib/backend/http";
+import { getDb } from "@/lib/db";
+import { maybeRunScheduledRetention, type ScheduledRetentionResult } from "@/lib/retention";
 
 const APP_URL = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço";
@@ -274,10 +276,26 @@ async function handleLocalCron(request: Request, method: string) {
     params.get("manual") === "1" ||
     params.get("mode") === "manual";
   try {
+    // v10.13: retencao diaria (audit_log, email_log, sessoes e tokens
+    // expirados) integrada no agendamento do sidecar; manual (?force=1) nao
+    // corre retencao. Uma falha de retencao nunca impede o cron de emails.
+    let retention: ScheduledRetentionResult | null = null;
+    if (!force) {
+      try {
+        retention = await maybeRunScheduledRetention(getDb());
+      } catch (error) {
+        console.error(
+          "[cron] retencao falhou:",
+          error instanceof Error ? error.message : String(error)
+        );
+      }
+    }
     const result = force
       ? await runManualCron({})
       : await runScheduledCron({ method: method === "POST" ? "POST" : "GET" });
-    return NextResponse.json(result, { headers: noStore });
+    const payload =
+      retention?.ran && retention.counts ? { ...result, retention: retention.counts } : result;
+    return NextResponse.json(payload, { headers: noStore });
   } catch (error) {
     console.error("[cron] local error:", error);
     const { status, body, headers } = toHttpError(error);
