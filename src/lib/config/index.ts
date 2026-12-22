@@ -48,8 +48,6 @@ export interface BrandingConfig {
   shortName: string;
   logoUrl: string;
   faviconUrl: string;
-  icon192Url: string;
-  icon512Url: string;
   primary: string;
   dark: string;
   soft: string;
@@ -152,30 +150,22 @@ const envSchema = z.object({
   SMTP_PASS: optionalString,
   GMAIL_USER: optionalString,
   GMAIL_APP_PASSWORD: optionalString,
-  // ── Marca (white-label; por omissão, EQX Folha de Serviço com assets locais) ──
+  // ── Marca (white-label, valores neutros por omissão) ──
   NEXT_PUBLIC_APP_NAME: z.preprocess(
-    (v) => (v === undefined || v === "" ? "EQX Folha de Serviço" : v),
-    z.string().trim().min(1).default("EQX Folha de Serviço")
+    (v) => (v === undefined || v === "" ? "Ledger" : v),
+    z.string().trim().min(1).default("Ledger")
   ),
   NEXT_PUBLIC_APP_SHORT_NAME: z.preprocess(
-    (v) => (v === undefined || v === "" ? "EQX" : v),
-    z.string().trim().min(1).default("EQX")
+    (v) => (v === undefined || v === "" ? "Ledger" : v),
+    z.string().trim().min(1).default("Ledger")
   ),
   NEXT_PUBLIC_LOGO_URL: z.preprocess(
-    (v) => (v === undefined || v === "" ? "/brand/eqx-logo.svg" : v),
-    z.string().trim().min(1).default("/brand/eqx-logo.svg")
+    (v) => (v === undefined || v === "" ? "/ledger-logo.svg" : v),
+    z.string().trim().min(1).default("/ledger-logo.svg")
   ),
   NEXT_PUBLIC_FAVICON_URL: z.preprocess(
-    (v) => (v === undefined || v === "" ? "/brand/favicon_eqx.png" : v),
-    z.string().trim().min(1).default("/brand/favicon_eqx.png")
-  ),
-  NEXT_PUBLIC_ICON_192_URL: z.preprocess(
-    (v) => (v === undefined || v === "" ? "/brand/icon-192.png" : v),
-    z.string().trim().min(1).default("/brand/icon-192.png")
-  ),
-  NEXT_PUBLIC_ICON_512_URL: z.preprocess(
-    (v) => (v === undefined || v === "" ? "/brand/icon-512.png" : v),
-    z.string().trim().min(1).default("/brand/icon-512.png")
+    (v) => (v === undefined || v === "" ? "/ledger-favicon.svg" : v),
+    z.string().trim().min(1).default("/ledger-favicon.svg")
   ),
   NEXT_PUBLIC_BRAND_PRIMARY: z.string().trim().min(1).default("#F1C411"),
   NEXT_PUBLIC_BRAND_DARK: z.string().trim().min(1).default("#1a1a1a"),
@@ -346,8 +336,6 @@ export function parseConfig(env: RawEnv = process.env as RawEnv): AppConfig {
       shortName: data.NEXT_PUBLIC_APP_SHORT_NAME,
       logoUrl: data.NEXT_PUBLIC_LOGO_URL,
       faviconUrl: data.NEXT_PUBLIC_FAVICON_URL,
-      icon192Url: data.NEXT_PUBLIC_ICON_192_URL,
-      icon512Url: data.NEXT_PUBLIC_ICON_512_URL,
       primary: brandPrimary,
       dark: data.NEXT_PUBLIC_BRAND_DARK,
       soft: data.NEXT_PUBLIC_BRAND_SOFT,

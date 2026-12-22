@@ -8,16 +8,8 @@ import { getDb } from "@/lib/db";
 import { maybeRunScheduledRetention, type ScheduledRetentionResult } from "@/lib/retention";
 
 const APP_URL = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "EQX Folha de Serviço";
+const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço";
 const emailAccent = process.env.NEXT_PUBLIC_EMAIL_ACCENT || process.env.NEXT_PUBLIC_BRAND_PRIMARY || "#F1C411";
-
-function emailLogoUrl(appUrl: string): string {
-  const configured = process.env.NEXT_PUBLIC_LOGO_URL || "/brand/eqx-logo.svg";
-  if (/^https?:\/\//i.test(configured)) return configured;
-  return `${appUrl.replace(/\/$/, "")}${configured.startsWith("/") ? "" : "/"}${configured}`;
-}
-
-const LOGO_URL = emailLogoUrl(APP_URL);
 
 export async function GET(request: Request) { return handleCron(request, "GET"); }
 export async function POST(request: Request) { return handleCron(request, "POST"); }
@@ -53,6 +45,7 @@ async function handleCron(request: Request, method: string) {
 
   const supabase = createClient(supabaseUrl!, serviceRoleKey);
   const transporter = nodemailer.createTransport({ service: "gmail", auth: { user: gmailUser, pass: gmailPass } });
+  const logoUrl = process.env.NEXT_PUBLIC_LOGO_URL || `${APP_URL}/logo.png`;
   // Modo digest: ADMIN_DIGEST=1 → o admin recebe UM email agrupado por execução do cron
   // (em vez de 1 email por folha submetida). O POST em tempo real (pg_net) não envia.
   const digestMode = process.env.ADMIN_DIGEST === "1";
@@ -143,7 +136,7 @@ async function handleCron(request: Request, method: string) {
     for (const w of missing) {
       try {
         await transporter.sendMail({
-          from: `${APP_NAME} <${emailFrom}>`,
+          from: `${process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço"} <${emailFrom}>`,
           to: w.email,
           subject: `${APP_NAME} — Folha de serviço pendente`,
           html: emailTemplate(
@@ -195,7 +188,7 @@ async function handleCron(request: Request, method: string) {
 
       try {
         await transporter.sendMail({
-          from: `${APP_NAME} <${emailFrom}>`,
+          from: `${process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço"} <${emailFrom}>`,
           to: w.email,
           subject: `${APP_NAME} — Resumo da semana`,
           html: emailTemplate(
@@ -235,7 +228,7 @@ async function handleCron(request: Request, method: string) {
     for (const w of missing) {
       try {
         await transporter.sendMail({
-          from: `${APP_NAME} <${emailFrom}>`,
+          from: `${process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço"} <${emailFrom}>`,
           to: w.email,
           subject: `${APP_NAME} — Lembrete: folha de serviço desta semana`,
           html: emailTemplate(
@@ -316,7 +309,7 @@ function emailTemplate(title: string, body: string, footer: string) {
 <tr><td align="center">
 <table width="500" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.06)">
   <tr><td style="background:#fff;padding:24px 30px 16px;text-align:center;border-bottom:3px solid ${emailAccent}">
-    <img src="${LOGO_URL}" alt="${APP_NAME}" style="height:36px;max-width:180px" />
+    <img src="${APP_URL}/logo.png" alt="logo" style="height:36px" />
   </td></tr>
   <tr><td style="padding:30px">
     <h2 style="margin:0 0 10px;color:#1a1a1a;font-size:18px">${title}</h2>

@@ -63,7 +63,7 @@ describe("storage: caminhos e validação", () => {
     for (const bad of ["..", ".", "a/b", "a\\b", "", "a b", "../x", "a\0b"]) {
       expect(() => assertSafeSegment(bad), bad).toThrow(ValidationError);
     }
-    expect(assertBrandingName("eqx-logo.svg")).toBe("eqx-logo.svg");
+    expect(assertBrandingName("ledger-logo.svg")).toBe("ledger-logo.svg");
     for (const bad of ["..", "../x", "a/b", ".hidden", "", "a b"]) {
       expect(() => assertBrandingName(bad), bad).toThrow(ValidationError);
     }

@@ -671,12 +671,10 @@ describeDb("v10.7: API de conta, eliminação, auditoria, email log", () => {
     expect(keyActor.entries.length).toBeGreaterThanOrEqual(1);
     expect(keyActor.entries.every((e) => e.actor_type === "apiKey")).toBe(true);
 
-    // O cron manual regista a auditoria com uma data fixa (2026-12-18); usar o
-    // intervalo real das linhas evita um teste dependente da data do sistema.
-    const auditDates = allRows.map((row) => row.createdAt.toISOString().slice(0, 10)).sort();
+    const today = new Date().toISOString().slice(0, 10);
     const byDate = await backend.listAuditLog(adminActor, {
-      from: auditDates[0],
-      to: auditDates[auditDates.length - 1],
+      from: today,
+      to: today,
       pageSize: 100,
     });
     expect(byDate.total).toBe(allRows.length);

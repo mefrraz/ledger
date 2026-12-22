@@ -42,12 +42,10 @@ services:
       context: ../..
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_APP_NAME: "${NEXT_PUBLIC_APP_NAME:-EQX Folha de Serviço}"
-        NEXT_PUBLIC_APP_SHORT_NAME: ${NEXT_PUBLIC_APP_SHORT_NAME:-EQX}
-        NEXT_PUBLIC_LOGO_URL: ${NEXT_PUBLIC_LOGO_URL:-/brand/eqx-logo.svg}
-        NEXT_PUBLIC_FAVICON_URL: ${NEXT_PUBLIC_FAVICON_URL:-/brand/favicon_eqx.png}
-        NEXT_PUBLIC_ICON_192_URL: ${NEXT_PUBLIC_ICON_192_URL:-/brand/icon-192.png}
-        NEXT_PUBLIC_ICON_512_URL: ${NEXT_PUBLIC_ICON_512_URL:-/brand/icon-512.png}
+        NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Ledger}
+        NEXT_PUBLIC_APP_SHORT_NAME: ${NEXT_PUBLIC_APP_SHORT_NAME:-Ledger}
+        NEXT_PUBLIC_LOGO_URL: ${NEXT_PUBLIC_LOGO_URL:-/ledger-logo.svg}
+        NEXT_PUBLIC_FAVICON_URL: ${NEXT_PUBLIC_FAVICON_URL:-/ledger-favicon.svg}
         NEXT_PUBLIC_BRAND_PRIMARY: "${NEXT_PUBLIC_BRAND_PRIMARY:-#F1C411}"
         NEXT_PUBLIC_BRAND_DARK: "${NEXT_PUBLIC_BRAND_DARK:-#1a1a1a}"
         NEXT_PUBLIC_BRAND_SOFT: "${NEXT_PUBLIC_BRAND_SOFT:-#54595F}"
@@ -101,12 +99,10 @@ services:
       ADMIN_RESET_PASSWORD: ${ADMIN_RESET_PASSWORD:-0}
       SEED_PASSWORD: ${SEED_PASSWORD:-}
       # Marca em runtime (o cliente usa os valores embutidos no build).
-      NEXT_PUBLIC_APP_NAME: "${NEXT_PUBLIC_APP_NAME:-EQX Folha de Serviço}"
-      NEXT_PUBLIC_APP_SHORT_NAME: ${NEXT_PUBLIC_APP_SHORT_NAME:-EQX}
-      NEXT_PUBLIC_LOGO_URL: ${NEXT_PUBLIC_LOGO_URL:-/brand/eqx-logo.svg}
-      NEXT_PUBLIC_FAVICON_URL: ${NEXT_PUBLIC_FAVICON_URL:-/brand/favicon_eqx.png}
-      NEXT_PUBLIC_ICON_192_URL: ${NEXT_PUBLIC_ICON_192_URL:-/brand/icon-192.png}
-      NEXT_PUBLIC_ICON_512_URL: ${NEXT_PUBLIC_ICON_512_URL:-/brand/icon-512.png}
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Ledger}
+      NEXT_PUBLIC_APP_SHORT_NAME: ${NEXT_PUBLIC_APP_SHORT_NAME:-Ledger}
+      NEXT_PUBLIC_LOGO_URL: ${NEXT_PUBLIC_LOGO_URL:-/ledger-logo.svg}
+      NEXT_PUBLIC_FAVICON_URL: ${NEXT_PUBLIC_FAVICON_URL:-/ledger-favicon.svg}
       NEXT_PUBLIC_BRAND_PRIMARY: "${NEXT_PUBLIC_BRAND_PRIMARY:-#F1C411}"
       NEXT_PUBLIC_BRAND_DARK: "${NEXT_PUBLIC_BRAND_DARK:-#1a1a1a}"
       NEXT_PUBLIC_BRAND_SOFT: "${NEXT_PUBLIC_BRAND_SOFT:-#54595F}"
@@ -121,6 +117,7 @@ services:
       - "${APP_BIND:-0.0.0.0}:${APP_PORT:-3000}:3000"
     volumes:
       - ./data/storage:/app/data/storage
+      - ./data/branding:/app/public/branding:ro
     healthcheck:
       test: ["CMD", "node", "/usr/local/bin/ledger-healthcheck.mjs"]
       interval: 30s
