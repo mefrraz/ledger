@@ -2,7 +2,7 @@
   <img src="public/logo.png" alt="Ledger — Folha de Serviço" width="60%" />
 </p>
 
-> **v8.5** — 🕐 Folhas de serviço semanais · 👷 Turnos manhã/tarde · 🤖 API + MCP para IA · 🎨 White-label
+> **v10.14** — 🕐 Folhas de serviço semanais · 👷 Turnos manhã/tarde · 🤖 API + MCP para IA · 🎨 White-label
 
 ---
 
