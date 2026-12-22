@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { uploadRubricaFile } from "@/lib/storage/client";
 import toast from "react-hot-toast";
 
 interface SignatureFieldProps {
@@ -12,26 +12,25 @@ interface SignatureFieldProps {
 export default function SignatureField({ value, onChange }: SignatureFieldProps) {
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const supabase = createClient();
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = "";
 
-    // Validate
     if (!file.type.startsWith("image/")) { toast.error("Apenas imagens."); return; }
-    if (file.size > 500 * 1024) { toast.error("Maximo 500KB."); return; }
+    if (file.size > 500 * 1024) { toast.error("Máximo 500KB."); return; }
 
     setUploading(true);
-    const path = `${Date.now()}_${file.name}`;
-    const { error } = await supabase.storage.from("rubricas").upload(path, file);
-    if (error) { toast.error("Erro ao carregar: " + error.message); setUploading(false); return; }
-
-    const { data: urlData } = supabase.storage.from("rubricas").getPublicUrl(path);
-    const url = urlData?.publicUrl || "";
-    onChange(url);
-    setUploading(false);
-    toast.success("Rubrica carregada.");
+    try {
+      const uploaded = await uploadRubricaFile(file);
+      onChange(uploaded.url);
+      toast.success("Rubrica carregada.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Erro ao carregar a rubrica.");
+    } finally {
+      setUploading(false);
+    }
   };
 
   return (

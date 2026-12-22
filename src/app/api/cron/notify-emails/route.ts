@@ -1,16 +1,33 @@
-﻿import { createClient } from "@supabase/supabase-js";
+import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { startOfWeek, subDays, format } from "date-fns";
+import { runManualCron, runScheduledCron } from "@/lib/cron/automation";
+import { toHttpError } from "@/lib/backend/http";
+import { getDb } from "@/lib/db";
+import { maybeRunScheduledRetention, type ScheduledRetentionResult } from "@/lib/retention";
 
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://folhas.eqx.pt";
-const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço";
+const APP_URL = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "EQX Folha de Serviço";
 const emailAccent = process.env.NEXT_PUBLIC_EMAIL_ACCENT || process.env.NEXT_PUBLIC_BRAND_PRIMARY || "#F1C411";
+
+function emailLogoUrl(appUrl: string): string {
+  const configured = process.env.NEXT_PUBLIC_LOGO_URL || "/brand/eqx-logo.svg";
+  if (/^https?:\/\//i.test(configured)) return configured;
+  return `${appUrl.replace(/\/$/, "")}${configured.startsWith("/") ? "" : "/"}${configured}`;
+}
+
+const LOGO_URL = emailLogoUrl(APP_URL);
 
 export async function GET(request: Request) { return handleCron(request, "GET"); }
 export async function POST(request: Request) { return handleCron(request, "POST"); }
 
 async function handleCron(request: Request, method: string) {
+  // Modo local: Auth/backend próprios, sem Supabase nem pg_net.
+  if (process.env.DATA_BACKEND === "local") {
+    return handleLocalCron(request, method);
+  }
+
   // Vercel Cron calls with GET + x-vercel-cron header. pg_net trigger calls with POST.
   // Gate GET (public HTTP) but allow POST (server-to-server from Supabase pg_net).
   if (method === "GET") {
@@ -36,7 +53,6 @@ async function handleCron(request: Request, method: string) {
 
   const supabase = createClient(supabaseUrl!, serviceRoleKey);
   const transporter = nodemailer.createTransport({ service: "gmail", auth: { user: gmailUser, pass: gmailPass } });
-  const logoUrl = process.env.NEXT_PUBLIC_LOGO_URL || `${APP_URL}/logo.png`;
   // Modo digest: ADMIN_DIGEST=1 → o admin recebe UM email agrupado por execução do cron
   // (em vez de 1 email por folha submetida). O POST em tempo real (pg_net) não envia.
   const digestMode = process.env.ADMIN_DIGEST === "1";
@@ -127,7 +143,7 @@ async function handleCron(request: Request, method: string) {
     for (const w of missing) {
       try {
         await transporter.sendMail({
-          from: `${process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço"} <${emailFrom}>`,
+          from: `${APP_NAME} <${emailFrom}>`,
           to: w.email,
           subject: `${APP_NAME} — Folha de serviço pendente`,
           html: emailTemplate(
@@ -179,7 +195,7 @@ async function handleCron(request: Request, method: string) {
 
       try {
         await transporter.sendMail({
-          from: `${process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço"} <${emailFrom}>`,
+          from: `${APP_NAME} <${emailFrom}>`,
           to: w.email,
           subject: `${APP_NAME} — Resumo da semana`,
           html: emailTemplate(
@@ -219,7 +235,7 @@ async function handleCron(request: Request, method: string) {
     for (const w of missing) {
       try {
         await transporter.sendMail({
-          from: `${process.env.NEXT_PUBLIC_APP_NAME || "Folha de Serviço"} <${emailFrom}>`,
+          from: `${APP_NAME} <${emailFrom}>`,
           to: w.email,
           subject: `${APP_NAME} — Lembrete: folha de serviço desta semana`,
           html: emailTemplate(
@@ -241,13 +257,66 @@ async function handleCron(request: Request, method: string) {
   return NextResponse.json(results);
 }
 
+/**
+ * Modo local: exige CRON_SECRET em GET e POST (Authorization: Bearer ...).
+ * O sidecar chama este endpoint a cada minuto; a aplicação decide se é devido
+ * com base nas definições guardadas no admin (fallback: CRON_SCHEDULE do env)
+ * e no fuso TZ. `?force=1` (ou `manual=1`) executa já, fora da agenda.
+ * ADMIN_DIGEST=1 agrupa as notificações num só email.
+ */
+async function handleLocalCron(request: Request, method: string) {
+  const noStore = { "Cache-Control": "no-store" };
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret) {
+    return NextResponse.json(
+      { error: "CRON_SECRET não configurado." },
+      { status: 503, headers: noStore }
+    );
+  }
+  const authHeader = request.headers.get("authorization");
+  if (authHeader !== `Bearer ${cronSecret}`) {
+    return NextResponse.json({ error: "Não autorizado." }, { status: 401, headers: noStore });
+  }
+  const params = new URL(request.url).searchParams;
+  const force =
+    params.get("force") === "1" ||
+    params.get("manual") === "1" ||
+    params.get("mode") === "manual";
+  try {
+    // v10.13: retencao diaria (audit_log, email_log, sessoes e tokens
+    // expirados) integrada no agendamento do sidecar; manual (?force=1) nao
+    // corre retencao. Uma falha de retencao nunca impede o cron de emails.
+    let retention: ScheduledRetentionResult | null = null;
+    if (!force) {
+      try {
+        retention = await maybeRunScheduledRetention(getDb());
+      } catch (error) {
+        console.error(
+          "[cron] retencao falhou:",
+          error instanceof Error ? error.message : String(error)
+        );
+      }
+    }
+    const result = force
+      ? await runManualCron({})
+      : await runScheduledCron({ method: method === "POST" ? "POST" : "GET" });
+    const payload =
+      retention?.ran && retention.counts ? { ...result, retention: retention.counts } : result;
+    return NextResponse.json(payload, { headers: noStore });
+  } catch (error) {
+    console.error("[cron] local error:", error);
+    const { status, body, headers } = toHttpError(error);
+    return NextResponse.json(body, { status, headers: { ...headers, ...noStore } });
+  }
+}
+
 function emailTemplate(title: string, body: string, footer: string) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:0;font-family:Arial,sans-serif;background:#F7F7F7">
 <table width="100%" cellpadding="0" cellspacing="0" style="background:#F7F7F7;padding:20px 0">
 <tr><td align="center">
 <table width="500" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.06)">
   <tr><td style="background:#fff;padding:24px 30px 16px;text-align:center;border-bottom:3px solid ${emailAccent}">
-    <img src="${APP_URL}/logo.png" alt="logo" style="height:36px" />
+    <img src="${LOGO_URL}" alt="${APP_NAME}" style="height:36px;max-width:180px" />
   </td></tr>
   <tr><td style="padding:30px">
     <h2 style="margin:0 0 10px;color:#1a1a1a;font-size:18px">${title}</h2>

@@ -1,12 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { saveWorkerSheet } from "@/app/worker/actions";
 import { useRouter } from "next/navigation";
 import { format, startOfWeek, addDays } from "date-fns";
 import { pt } from "date-fns/locale";
 import toast from "react-hot-toast";
-import type { WorkSheet, WorkEntry } from "@/lib/types";
+import type { WorkEntry } from "@/lib/types";
 import { calcMinutes, validateSheet } from "@/lib/utils";
 import SheetTable from "@/components/SheetTable";
 import SheetMobileCards from "@/components/SheetMobileCards";
@@ -44,9 +44,34 @@ function getWeekDates(ws: Date) {
   return DAYS.map((d, i) => ({ ...d, date: format(addDays(ws, i), "yyyy-MM-dd") }));
 }
 
-export default function SheetForm({ project, existingSheet }: { project: { id: string; name: string; number?: string; client?: { name?: string } | null }; existingSheet?: WorkSheet | null }) {
+interface ExistingSheet {
+  id: string;
+  week_start: string;
+  week_end: string;
+  status: "draft" | "submitted" | "reviewed";
+  client?: string;
+  work_number?: string;
+  entries?: WorkEntry[];
+  work_entries?: WorkEntry[];
+}
+
+function toUiEntry(input: Partial<WorkEntry> & { day: WorkEntry["day"]; shift: WorkEntry["shift"] }): WorkEntry {
+  return {
+    ...emptyEntry(input.day, input.shift),
+    ...input,
+    work_description: input.work_description ?? "",
+    work_type: (input.work_type ?? "") as WorkEntry["work_type"],
+    date: input.date ?? "",
+    evaluation: input.evaluation ?? "",
+    signature: input.signature ?? "",
+    observations: input.observations ?? "",
+    start_time: input.start_time ?? "",
+    end_time: input.end_time ?? "",
+  };
+}
+
+export default function SheetForm({ project, existingSheet }: { project: { id: string; name: string; number?: string; client?: { name?: string } | null }; existingSheet?: ExistingSheet | null }) {
   const router = useRouter();
-  const supabase = createClient();
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
@@ -68,17 +93,12 @@ export default function SheetForm({ project, existingSheet }: { project: { id: s
 
   const [entries, setEntries] = useState<WorkEntry[]>(() => {
     // Build 12 entries: 6 days × 2 shifts
+    const existingEntries: WorkEntry[] = existingSheet?.entries ?? existingSheet?.work_entries ?? [];
     const flat: WorkEntry[] = [];
     for (const d of DAYS) {
       for (const s of SHIFTS) {
-        if (existingSheet?.entries?.length) {
-          const found = existingSheet.entries.find(
-            (e) => e.day === d.key && e.shift === s
-          );
-          flat.push(found || emptyEntry(d.key, s));
-        } else {
-          flat.push(emptyEntry(d.key, s));
-        }
+        const found = existingEntries.find((e) => e.day === d.key && e.shift === s);
+        flat.push(found ? toUiEntry(found) : emptyEntry(d.key, s));
       }
     }
     return flat;
@@ -101,7 +121,10 @@ export default function SheetForm({ project, existingSheet }: { project: { id: s
     return validateSheet(entries, skipped);
   }
 
+  const isLocked = existingSheet?.status === "reviewed";
+
   const handleSave = async (status: "draft" | "submitted") => {
+    if (isLocked) { toast.error("Folha validada não pode ser alterada."); return; }
     if (status === "submitted") {
       if (!project?.id) { toast.error("Folha sem obra. Contacte o administrador."); return; }
       if (!client.trim()) { toast.error("Cliente é obrigatório para submeter."); return; }
@@ -113,67 +136,11 @@ export default function SheetForm({ project, existingSheet }: { project: { id: s
       setSaving(true);
     }
 
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
-      toast.error("Sessão expirada.");
-      router.push("/auth/login");
-      return;
-    }
-
-      const ws = weekDates[0].date;
-    const payload = {
-      worker_id: user.id,
-      week_start: ws,
-      week_end: weekDates[5].date,
-      client,
-      work_number: workNumber,
-      status,
-      project_id: project?.id,
-    };
-
-    let sid = existingSheet?.id;
-    if (!sid) {
-      const { data: existing } = await supabase
-        .from("work_sheets")
-        .select("id")
-        .eq("worker_id", user.id)
-        .eq("week_start", ws)
-        .eq("project_id", project?.id)
-        .maybeSingle();
-      if (existing) {
-        sid = existing.id;
-      }
-    }
-    if (sid) {
-      const { error } = await supabase.from("work_sheets").update(payload).eq("id", sid);
-      if (error) {
-        toast.error("Erro: " + error.message);
-        setSaving(false);
-        setSubmitting(false);
-        return;
-      }
-    } else {
-      const { data, error } = await supabase
-        .from("work_sheets")
-        .insert(payload)
-        .select("id")
-        .single();
-      if (error) {
-        toast.error("Erro: " + error.message);
-        setSaving(false);
-        setSubmitting(false);
-        return;
-      }
-      sid = data.id;
-    }
-
-    // Upsert entries — insert new, update existing
-    for (const e of entries) {
+    const ws = weekDates[0].date;
+    const payloadEntries = entries.map((e) => {
       const isSkipped = skipped.has(`${e.day}-${e.shift}`);
-      const ep = {
-        sheet_id: sid,
+      return {
+        id: e.id,
         day: e.day,
         shift: e.shift,
         work_description: isSkipped ? "" : e.work_description,
@@ -185,11 +152,27 @@ export default function SheetForm({ project, existingSheet }: { project: { id: s
         start_time: isSkipped ? null : e.start_time || null,
         end_time: isSkipped ? null : e.end_time || null,
       };
-      if (e.id) {
-        await supabase.from("work_entries").update(ep).eq("id", e.id);
-      } else {
-        await supabase.from("work_entries").insert(ep);
-      }
+    });
+
+    const result = await saveWorkerSheet({
+      sheet_id: existingSheet?.id,
+      sheet: {
+        week_start: ws,
+        week_end: weekDates[5].date,
+        client,
+        work_number: workNumber,
+        project_id: project?.id ?? null,
+        status,
+      },
+      entries: payloadEntries,
+    });
+
+    if (result.error) {
+      toast.error(result.error);
+      setSaving(false);
+      setSubmitting(false);
+      if (result.error === "Não autenticado.") router.push("/auth/login");
+      return;
     }
 
     toast.success(status === "submitted" ? "Folha submetida!" : "Rascunho guardado!");
@@ -209,7 +192,7 @@ export default function SheetForm({ project, existingSheet }: { project: { id: s
       <div className="card">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
           <div>
-            <h2 className="text-xl font-bold text-brand-dark">EQX Folha de Serviço</h2>
+            <h2 className="text-xl font-bold text-brand-dark">Folha de Serviço</h2>
             <p className="text-sm text-brand-soft mt-1">
               Semana de{" "}
               {format(new Date(weekDates[0].date + "T00:00:00"), "dd/MM", { locale: pt })} a{" "}
@@ -301,24 +284,28 @@ export default function SheetForm({ project, existingSheet }: { project: { id: s
         )}
       </div>
 
-      <div className="flex flex-col sm:flex-row gap-3 justify-end">
-        <button
-          type="button"
-          onClick={() => handleSave("draft")}
-          disabled={saving || submitting}
-          className="btn-secondary"
-        >
-          {saving ? "A guardar..." : "Guardar rascunho"}
-        </button>
-        <button
-          type="button"
-          onClick={() => handleSave("submitted")}
-          disabled={submitting || saving}
-          className="btn-primary"
-        >
-          {submitting ? "A submeter..." : "Submeter folha"}
-        </button>
-      </div>
+      {isLocked ? (
+        <div className="card text-center text-sm text-brand-soft">Esta folha foi validada e já não pode ser alterada.</div>
+      ) : (
+        <div className="flex flex-col sm:flex-row gap-3 justify-end">
+          <button
+            type="button"
+            onClick={() => handleSave("draft")}
+            disabled={saving || submitting}
+            className="btn-secondary"
+          >
+            {saving ? "A guardar..." : "Guardar rascunho"}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSave("submitted")}
+            disabled={submitting || saving}
+            className="btn-primary"
+          >
+            {submitting ? "A submeter..." : "Submeter folha"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

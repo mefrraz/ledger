@@ -44,7 +44,7 @@ export default function ApiKeysClient({ keys }: { keys: ApiKey[] }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="label-field">Nome do cliente</label>
-            <input type="text" value={clientName} onChange={(e) => setClientName(e.target.value)} className="input-field" placeholder="EX: Hermes Agent" />
+            <input type="text" value={clientName} onChange={(e) => setClientName(e.target.value)} className="input-field" placeholder="EX: cliente MCP" />
           </div>
           <div>
             <label className="label-field">Permissão</label>

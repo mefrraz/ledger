@@ -35,7 +35,7 @@ function replaceVars(text: string, w: Worker) {
     .replace(/{obra_atual}/g, "—");
 }
 
-export default function ComposerModal({ workers, obrasByWorker, onClose, presetSubject, presetBody, mode = "send", onSave }: { obrasByWorker?: Record<string, string[]>; workers: Worker[]; onClose: () => void; presetSubject?: string; presetBody?: string; mode?: "send" | "edit"; onSave?: (subject: string, body: string) => void }) {
+export default function ComposerModal({ workers, obrasByWorker, submittedWorkerIds = [], onClose, presetSubject, presetBody, mode = "send", onSave }: { obrasByWorker?: Record<string, string[]>; workers: Worker[]; submittedWorkerIds?: string[]; onClose: () => void; presetSubject?: string; presetBody?: string; mode?: "send" | "edit"; onSave?: (subject: string, body: string) => void }) {
   const [step, setStep] = useState<"edit" | "recipients">("edit");
   const [subject, setSubject] = useState(presetSubject || "");
   const [body, setBody] = useState(presetBody || "");
@@ -45,37 +45,21 @@ export default function ComposerModal({ workers, obrasByWorker, onClose, presetS
   const [sending, setSending] = useState(false);
   const [savedSubject, setSavedSubject] = useState("");
   const [savedBody, setSavedBody] = useState("");
-  const [quickLoading, setQuickLoading] = useState(false);
+  const [quickLoading] = useState(false);
   const [obraFilter, setObraFilter] = useState("");
 
-  // Quick-select: auto-select workers based on submission status
-  const quickSelect = async (mode: "all" | "submitted" | "not_submitted") => {
-    setQuickLoading(true);
-    const supabase = (await import("@/lib/supabase/client")).createClient();
-
-    if (mode === "all") {
-      setSelected(new Set(workers.map(w => w.id)));
-    } else {
-      // Get current week's Monday
-      const now = new Date();
-      const mon = new Date(now);
-      mon.setDate(now.getDate() - ((now.getDay() + 6) % 7));
-      const monday = mon.toISOString().split("T")[0];
-
-      const { data: sheets } = await supabase
-        .from("work_sheets")
-        .select("worker_id")
-        .eq("week_start", monday);
-
-      const submittedIds = new Set((sheets || []).map(s => s.worker_id));
-
-      if (mode === "submitted") {
-        setSelected(new Set(workers.filter(w => submittedIds.has(w.id)).map(w => w.id)));
-      } else {
-        setSelected(new Set(workers.filter(w => !submittedIds.has(w.id)).map(w => w.id)));
-      }
+  // Quick-select: usa os IDs de quem submeteu esta semana (calculados no servidor).
+  const quickSelect = (quickMode: "all" | "submitted" | "not_submitted") => {
+    if (quickMode === "all") {
+      setSelected(new Set(workers.map((w) => w.id)));
+      return;
     }
-    setQuickLoading(false);
+    const submittedIds = new Set(submittedWorkerIds);
+    if (quickMode === "submitted") {
+      setSelected(new Set(workers.filter((w) => submittedIds.has(w.id)).map((w) => w.id)));
+    } else {
+      setSelected(new Set(workers.filter((w) => !submittedIds.has(w.id)).map((w) => w.id)));
+    }
   };
 
   const toggle = (id: string) => {

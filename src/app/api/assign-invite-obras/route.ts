@@ -1,11 +1,18 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { isLocalMode } from "@/lib/config";
 
 /**
  * Atribui as obras de um convite a um trabalhador (status approved).
  * Usa o service role para evitar bloqueios de RLS no cliente browser.
  */
 export async function POST(request: Request) {
+  if (isLocalMode()) {
+    return NextResponse.json(
+      { error: "Endpoint não aplicável no modo local: as obras do convite são atribuídas atomicamente em /api/auth/register." },
+      { status: 410 }
+    );
+  }
   const { inviteId, userId } = await request.json();
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;

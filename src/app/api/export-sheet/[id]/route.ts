@@ -1,51 +1,43 @@
-import { createClient } from "@/lib/supabase/server";
 import { NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
 import { DAY_LABELS, WORK_TYPE_LABELS } from "@/lib/types";
+import { isLocalMode } from "@/lib/config";
+import { requireUser } from "@/lib/auth/session";
+import { getBackend } from "@/lib/backend";
+import { toHttpError } from "@/lib/backend/http";
+import { buildWorkSheetDoc } from "@/lib/export/work-sheet-doc";
 
 export async function GET(_req: Request, { params }: { params: { id: string } }) {
+  if (isLocalMode()) return localExport(params.id);
+
+  // Modo cloud (legado): Supabase.
   const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
 
-  // Verify the caller is authenticated
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
-  }
-
-  // Fetch the sheet
   const { data: sheet } = await supabase
     .from("work_sheets")
     .select("*, work_entries(*), worker:profiles!work_sheets_worker_id_fkey(full_name)")
     .eq("id", params.id)
     .single();
-
   if (!sheet) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  // Verify the caller owns the sheet or is admin
   const isOwner = sheet.worker_id === user.id;
   let isAdmin = false;
   if (!isOwner) {
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
+    const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
     isAdmin = profile?.role === "admin" || profile?.role === "hr";
   }
-
   if (!isOwner && !isAdmin) {
     return NextResponse.json({ error: "Não autorizado." }, { status: 403 });
   }
 
   const DL = DAY_LABELS;
   const WT = WORK_TYPE_LABELS;
-
   const td = "border:1px solid #999;padding:4px 6px;font-size:10px;font-family:Arial;vertical-align:top";
   const th = "border:1px solid #999;padding:4px 6px;font-size:9px;font-family:Arial;font-weight:bold;background:#e8e8e8;text-align:left;white-space:nowrap";
 
-  const rows = ["monday","tuesday","wednesday","thursday","friday","saturday"].flatMap(day => {
+  const rows = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].flatMap((day) => {
     const dayEntries = (sheet.work_entries || []).filter((x: any) => x.day === day);
     const morning = dayEntries.find((x: any) => x.shift === "morning");
     const afternoon = dayEntries.find((x: any) => x.shift === "afternoon");
@@ -98,7 +90,30 @@ h2{text-align:center;font-size:13pt;margin:0 0 2pt 0}
   return new NextResponse(html, {
     headers: {
       "Content-Type": "application/msword",
-      "Content-Disposition": `attachment; filename="Folha_${sheet.week_start}_${sheet.worker?.full_name?.replace(/\s/g,'_') || 'servico'}.doc"`,
+      "Content-Disposition": `attachment; filename="Folha_${sheet.week_start}_${sheet.worker?.full_name?.replace(/\s/g, "_") || "servico"}.doc"`,
     },
   });
+}
+
+async function localExport(id: string): Promise<NextResponse> {
+  try {
+    const user = await requireUser();
+    const actor = { kind: "user" as const, userId: user.id, role: user.role, email: user.email, fullName: user.fullName };
+    const sheet = await getBackend().getWorkSheet(actor, id, {
+      include_entries: true,
+      include_worker: true,
+      include_project: true,
+    });
+    const doc = await buildWorkSheetDoc(sheet);
+    return new NextResponse(doc.html, {
+      headers: {
+        "Content-Type": "application/msword",
+        "Content-Disposition": `attachment; filename="${doc.filename}"`,
+        "Cache-Control": "private, no-store",
+      },
+    });
+  } catch (error) {
+    const { status, body, headers } = toHttpError(error);
+    return NextResponse.json(body, { status, headers });
+  }
 }

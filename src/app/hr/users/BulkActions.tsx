@@ -1,60 +1,63 @@
 "use client";
 import { useState } from "react";
-import { createClient } from "@/lib/supabase/client";
 import toast from "react-hot-toast";
 import { useRouter } from "next/navigation";
+import { assignWorkerProject } from "@/app/hr/actions";
+import type { UsersProjectOption } from "./UsersPageClient";
 
 interface BulkActionsProps {
   workers: { id: string; full_name: string; email?: string }[];
   selected: Set<string>;
   onClear: () => void;
+  projects: UsersProjectOption[];
+  localMode: boolean;
 }
 
-export default function BulkActions({ workers, selected, onClear }: BulkActionsProps) {
+export default function BulkActions({ selected, onClear, projects, localMode }: BulkActionsProps) {
   const [mode, setMode] = useState<null | "project" | "delete" | "email">(null);
   const [projectId, setProjectId] = useState("");
-  const [projects, setProjects] = useState<any[]>([]);
   const [adminEmail, setAdminEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [saving, setSaving] = useState(false);
-  const supabase = createClient();
   const router = useRouter();
 
-  const selectedWorkers = workers.filter((w) => selected.has(w.id));
-
-  const openProject = async () => {
-    setMode("project");
-    const { data } = await supabase.from("projects").select("id,name,number,client:clients(name)").order("name");
-    setProjects(data || []);
-  };
+  const openProject = () => setMode("project");
 
   const assignProject = async () => {
     if (!projectId) { toast.error("Selecione uma obra."); return; }
     setSaving(true);
     let done = 0;
     for (const wid of Array.from(selected)) {
-      const { error } = await supabase.from("worker_projects").upsert({ worker_id: wid, project_id: projectId, status: "approved" }, { onConflict: "worker_id,project_id" });
-      if (!error) done++;
+      const r = await assignWorkerProject(wid, projectId);
+      if (!r.error) done++;
     }
     toast.success(`${done} trabalhador(es) atribuído(s)!`);
     setSaving(false); setMode(null); setProjectId(""); onClear(); router.refresh();
   };
 
   const deleteUsers = async () => {
-    if (!adminEmail || !adminPassword) { toast.error("Indique as credenciais de admin."); return; }
+    if (localMode) {
+      if (!adminPassword) { toast.error("Indique a password de confirmação."); return; }
+    } else if (!adminEmail || !adminPassword) {
+      toast.error("Indique as credenciais de admin.");
+      return;
+    }
     setSaving(true);
     let done = 0, failed = 0;
+    let firstError = "";
     for (const wid of Array.from(selected)) {
+      const payload = localMode ? { password: adminPassword } : { email: adminEmail, password: adminPassword };
       const r = await fetch(`/api/users/${wid}`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: adminEmail, password: adminPassword }),
+        body: JSON.stringify(payload),
       });
       const data = await r.json();
-      if (data.success) done++; else failed++;
+      if (data.success) done++; else { failed++; if (!firstError && data.error) firstError = data.error; }
     }
+    if (failed > 0 && firstError) toast.error(firstError);
     toast.success(`${done} eliminado(s).${failed ? ` ${failed} falharam.` : ""}`);
     setSaving(false); setMode(null); setAdminEmail(""); setAdminPassword(""); onClear(); router.refresh();
   };
@@ -87,9 +90,9 @@ export default function BulkActions({ workers, selected, onClear }: BulkActionsP
     {mode === "project" && (
       <Modal title="Atribuir obra" onClose={() => setMode(null)}>
         <label className="label-field">Obra de destino</label>
-        <select value={projectId} onChange={e => setProjectId(e.target.value)} className="input-field">
+        <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="input-field">
           <option value="">— Selecionar obra —</option>
-          {projects.map((p: any) => (<option key={p.id} value={p.id}>{p.name} {p.number ? `(${p.number})` : ""}</option>))}
+          {projects.map((p) => (<option key={p.id} value={p.id}>{p.name} {p.number ? `(${p.number})` : ""}</option>))}
         </select>
         <p className="text-xs text-brand-muted mt-2">{selected.size} trabalhador(es) selecionado(s).</p>
         <div className="flex gap-3 justify-end mt-4">
@@ -101,11 +104,21 @@ export default function BulkActions({ workers, selected, onClear }: BulkActionsP
 
     {mode === "delete" && (
       <Modal title={`Eliminar ${selected.size} utilizador(es)`} onClose={() => setMode(null)}>
-        <p className="text-sm text-brand-soft mb-3">Confirme com as credenciais de admin para eliminar os utilizadores selecionados.</p>
-        <label className="label-field">Email de admin</label>
-        <input type="email" value={adminEmail} onChange={e => setAdminEmail(e.target.value)} className="input-field" placeholder="admin@eqx.pt" />
-        <label className="label-field">Password de admin</label>
-        <input type="password" value={adminPassword} onChange={e => setAdminPassword(e.target.value)} className="input-field" placeholder="••••••••" />
+        {localMode ? (
+          <>
+            <p className="text-sm text-brand-soft mb-3">Confirme com a password de eliminação de administrador (ADMIN_DELETE_PASSWORD).</p>
+            <label className="label-field">Password de confirmação</label>
+            <input type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} className="input-field" placeholder="••••••••" />
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-brand-soft mb-3">Confirme com as credenciais de admin para eliminar os utilizadores selecionados.</p>
+            <label className="label-field">Email de admin</label>
+            <input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} className="input-field" placeholder="admin@exemplo.pt" />
+            <label className="label-field">Password de admin</label>
+            <input type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} className="input-field" placeholder="••••••••" />
+          </>
+        )}
         <div className="flex gap-3 justify-end mt-4">
           <button onClick={() => setMode(null)} className="btn-secondary !py-2 !px-4 text-sm">Cancelar</button>
           <button onClick={deleteUsers} disabled={saving} className="bg-red-600 text-white !py-2 !px-4 text-sm rounded-xl font-semibold">{saving ? "A eliminar…" : "Eliminar"}</button>
@@ -116,9 +129,9 @@ export default function BulkActions({ workers, selected, onClear }: BulkActionsP
     {mode === "email" && (
       <Modal title={`Enviar email a ${selected.size} trabalhador(es)`} onClose={() => setMode(null)}>
         <label className="label-field">Assunto</label>
-        <input type="text" value={subject} onChange={e => setSubject(e.target.value)} className="input-field" placeholder="Assunto do email" />
+        <input type="text" value={subject} onChange={(e) => setSubject(e.target.value)} className="input-field" placeholder="Assunto do email" />
         <label className="label-field">Mensagem</label>
-        <textarea value={body} onChange={e => setBody(e.target.value)} rows={5} className="input-field" placeholder="Escreva a mensagem... (pode usar {name}, {email})" />
+        <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={5} className="input-field" placeholder="Escreva a mensagem... (pode usar {name}, {email})" />
         <div className="flex gap-3 justify-end mt-4">
           <button onClick={() => setMode(null)} className="btn-secondary !py-2 !px-4 text-sm">Cancelar</button>
           <button onClick={sendEmail} disabled={saving} className="btn-primary !py-2 !px-4 text-sm">{saving ? "A enviar…" : "Enviar"}</button>
@@ -131,7 +144,7 @@ export default function BulkActions({ workers, selected, onClear }: BulkActionsP
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
     <div className="fixed inset-0 z-[100] flex items-start justify-center bg-black/40 overflow-y-auto py-8" onClick={onClose}>
-      <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-lg mx-4 space-y-3" onClick={e => e.stopPropagation()}>
+      <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-lg mx-4 space-y-3" onClick={(e) => e.stopPropagation()}>
         <h3 className="text-lg font-bold text-brand-dark">{title}</h3>
         {children}
       </div>

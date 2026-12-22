@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { calcMinutes, formatMinutes, validateSheet, formatName } from "@/lib/utils";
+import { calcMinutes, calcHours, formatMinutes, validateSheet, formatName } from "@/lib/utils";
 import type { WorkEntry } from "@/lib/types";
 
 function makeEntry(
@@ -66,6 +66,28 @@ describe("calcMinutes", () => {
       makeEntry({ start_time: "08:00", end_time: "12:00" }),
     ];
     expect(calcMinutes(entries)).toBe(240);
+  });
+});
+
+describe("calcHours", () => {
+  it("returns 0 for empty entries", () => {
+    expect(calcHours([])).toBe(0);
+  });
+
+  it("returns the sum of entries in hours (decimal)", () => {
+    expect(
+      calcHours([
+        { start_time: "08:00", end_time: "12:00" },
+        { start_time: "13:00", end_time: "17:30" },
+      ])
+    ).toBe(8.5);
+    expect(calcHours([{ start_time: "08:00", end_time: "12:00" }])).toBe(4);
+  });
+
+  it("rounds to 2 decimal places and never returns negative", () => {
+    expect(calcHours([{ start_time: "08:00", end_time: "12:20" }])).toBe(4.33);
+    expect(calcHours([{ start_time: "12:00", end_time: "08:00" }])).toBe(0);
+    expect(calcHours([{ start_time: null, end_time: "12:00" }])).toBe(0);
   });
 });
 

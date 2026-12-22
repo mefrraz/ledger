@@ -1,49 +1,53 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { useState, useCallback } from "react";
 import { format, addDays, startOfWeek } from "date-fns";
 import { useRouter } from "next/navigation";
 import { pt } from "date-fns/locale";
 import MonthCalendar from "@/components/MonthCalendar";
-import DeleteUserButton from "./DeleteUserButton";
 import toast from "react-hot-toast";
-import { markAsReviewed } from "@/app/hr/actions";
-import { adminUpdateUser } from "@/app/hr/actions";
+import { markAsReviewed, adminUpdateUser, updateProfile, assignWorkerProject, removeWorkerProject } from "@/app/hr/actions";
 import { calcMinutes, formatMinutes } from "@/lib/utils";
 import { DAY_LABELS, WORK_TYPE_LABELS } from "@/lib/types";
+import { MIN_PASSWORD_LENGTH, PASSWORD_POLICY_HINT } from "@/lib/password-policy";
 
 const DL = DAY_LABELS;
 const WT = WORK_TYPE_LABELS;
 
 const DAY_KEYS = ["monday","tuesday","wednesday","thursday","friday","saturday"];
 
-export default function UserProfileClient({ userId, profile, sheets: initialSheets, userEmail }: { userId: string; profile: any; sheets: any[]; userEmail: string }) {
+export default function UserProfileClient({
+  userId,
+  profile,
+  sheets: initialSheets,
+  userEmail,
+  allProjects: initialAllProjects,
+  workerProjects: initialWorkerProjects,
+  localMode,
+}: {
+  userId: string;
+  profile: any;
+  sheets: any[];
+  userEmail: string;
+  allProjects: any[];
+  workerProjects: any[];
+  localMode: boolean;
+}) {
   const [sheets] = useState(initialSheets);
   const [selectedWeek, setSelectedWeek] = useState<Date | null>(null);
   const [selectedSheet, setSelectedSheet] = useState<any>(null);
   const [showEdit, setShowEdit] = useState(false);
   const [showFullSheet, setShowFullSheet] = useState(false);
-  const supabase = createClient();
   const router = useRouter();
 
   const [editName, setEditName] = useState(profile.full_name);
   const [editEmail, setEditEmail] = useState(userEmail);
   const [editPassword, setEditPassword] = useState("");
-  const [allProjects, setAllProjects] = useState<any[]>([]);
-  const [workerProjects, setWorkerProjects] = useState<any[]>([]);
+  const [allProjects] = useState<any[]>(initialAllProjects);
+  const [workerProjects, setWorkerProjects] = useState<any[]>(initialWorkerProjects);
   const [editSaving, setEditSaving] = useState(false);
   const [originalProjectIds, setOriginalProjectIds] = useState<string[]>([]);
-
-  useEffect(() => {
-    // Fetch all projects
-    supabase.from("projects").select("id,name,number,client:clients(name)").order("name").then(({data}) => setAllProjects(data||[]));
-    // Fetch worker's assigned projects from junction table
-    supabase.from("worker_projects").select("project:projects(id,name,number,client:clients(name))").eq("worker_id", userId).then(({data}) => {
-      if (data) setWorkerProjects(data.map((r: any) => r.project).filter(Boolean));
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const [verificationUrl, setVerificationUrl] = useState("");
 
   // Find sheet by calendar-selected Sunday → compare to sheet week_start (Monday)
   const findSheet = useCallback((sunday: Date) => {
@@ -81,34 +85,39 @@ export default function UserProfileClient({ userId, profile, sheets: initialShee
     setEditSaving(true);
     let err = false;
     if (editName !== profile.full_name) {
-      const r = await fetch("/api/update-profile", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({userId,full_name:editName}) });
-      if ((await r.json()).error) { toast.error("Erro no nome."); err = true; }
+      const r = await updateProfile(userId, { full_name: editName });
+      if (r.error) { toast.error(r.error || "Erro no nome."); err = true; }
     }
     if (editEmail !== userEmail || editPassword) {
       const payload: { email?: string; password?: string } = {};
       if (editEmail !== userEmail && editEmail.includes("@")) payload.email = editEmail;
-      if (editPassword && editPassword.length >= 6) payload.password = editPassword;
+      if (editPassword) payload.password = editPassword;
       if (Object.keys(payload).length > 0) {
         const r = await adminUpdateUser(userId, payload);
         if (r.error) { toast.error(r.error); setEditSaving(false); return; }
+        if (r.verification?.url && !r.verification.sent) {
+          setVerificationUrl(r.verification.url);
+        } else if (r.verification?.sent) {
+          toast.success("Email alterado. Link de verificação enviado para o novo endereço.");
+        }
       }
     }
     if (!err) { toast.success("Guardado!"); router.refresh(); }
     setEditSaving(false); setShowEdit(false); setEditPassword("");
 
-    // Sync worker_projects assignments
-    const newIds = new Set(workerProjects.map(p => p.id));
+    // Sync worker_projects assignments (server actions: backend local / Supabase no cloud).
+    const newIds = new Set(workerProjects.map((p) => p.id));
     const oldIds = new Set(originalProjectIds);
-    // Remove unassigned
     for (const pid of Array.from(oldIds)) {
       if (!newIds.has(pid)) {
-        await supabase.from("worker_projects").delete().eq("worker_id", userId).eq("project_id", pid);
+        const r = await removeWorkerProject(userId, pid);
+        if (r.error) toast.error(r.error);
       }
     }
-    // Add new assignments
     for (const pid of Array.from(newIds)) {
       if (!oldIds.has(pid)) {
-        await supabase.from("worker_projects").insert({ worker_id: userId, project_id: pid });
+        const r = await assignWorkerProject(userId, pid);
+        if (r.error) toast.error(r.error);
       }
     }
   };
@@ -135,7 +144,7 @@ export default function UserProfileClient({ userId, profile, sheets: initialShee
             <div><span className="block text-3xl font-bold font-mono text-brand-dark tracking-tight">{latestSheet?format(new Date(latestSheet.week_start+"T00:00:00"),"dd/MM",{locale:pt}):"—"}</span><span className="text-xs text-brand-muted tracking-wide uppercase">Última folha</span></div>
           </div>
         </div>
-        <button onClick={() => { setEditName(profile.full_name); setEditEmail(userEmail); setOriginalProjectIds(workerProjects.map(p => p.id)); setShowEdit(true); }} className="btn-secondary text-xs !py-1.5 !px-3 mt-4">Editar</button>
+        <button onClick={() => { setEditName(profile.full_name); setEditEmail(userEmail); setVerificationUrl(""); setOriginalProjectIds(workerProjects.map(p => p.id)); setShowEdit(true); }} className="btn-secondary text-xs !py-1.5 !px-3 mt-4">Editar</button>
       </div>
 
       {/* Calendar + Sheet detail side by side — compact */}
@@ -267,8 +276,6 @@ export default function UserProfileClient({ userId, profile, sheets: initialShee
         </div>
       )}
 
-      <DeleteUserButton userId={userId} userName={profile.full_name} />
-
       {showEdit && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 overflow-y-auto py-8" onClick={() => setShowEdit(false)}>
           <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-lg mx-4 space-y-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
@@ -276,8 +283,16 @@ export default function UserProfileClient({ userId, profile, sheets: initialShee
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div><label className="label-field">Nome</label><input type="text" value={editName} onChange={e => setEditName(e.target.value)} className="input-field" /></div>
               <div><label className="label-field">Email</label><input type="email" value={editEmail} onChange={e => setEditEmail(e.target.value)} className="input-field" /></div>
-              <div className="sm:col-span-2"><label className="label-field">Nova password (opcional)</label><input type="password" value={editPassword} onChange={e => setEditPassword(e.target.value)} className="input-field" placeholder="Deixar vazio = manter atual" minLength={6} /></div>
+              <div className="sm:col-span-2"><label className="label-field">Nova password (opcional)</label><input type="password" value={editPassword} onChange={e => setEditPassword(e.target.value)} className="input-field" placeholder="Deixar vazio = manter atual" minLength={MIN_PASSWORD_LENGTH} /><p className="text-xs text-brand-muted mt-1">{PASSWORD_POLICY_HINT}</p></div>
             </div>
+            {verificationUrl && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 space-y-1">
+                <p className="text-xs text-amber-800">
+                  O email foi alterado, mas o envio do link de verificação falhou. Copie o link (válido 24 horas):
+                </p>
+                <input readOnly value={verificationUrl} className="input-field text-xs font-mono" onFocus={(e) => e.currentTarget.select()} />
+              </div>
+            )}
             <div>
               <label className="label-field">Obras</label>
               <div className="flex flex-wrap gap-2 mb-2">{workerProjects.map((p:any)=>(<span key={p.id} className="text-xs bg-brand-gold/10 text-brand-dark font-medium px-2.5 py-1 rounded-full flex items-center gap-1">{p.name}<button onClick={() => setWorkerProjects(prev => prev.filter(x => x.id !== p.id))} className="text-brand-muted hover:text-red-500 ml-1 font-bold">&times;</button></span>))}</div>

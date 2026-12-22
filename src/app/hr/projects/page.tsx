@@ -1,36 +1,56 @@
-import { createClient } from "@/lib/supabase/server";
 import { format } from "date-fns";
 import { pt } from "date-fns/locale";
 import Link from "next/link";
 import AddProjectGlobal from "./AddProjectGlobal";
+import { isLocalMode } from "@/lib/config";
+import { actorFromAuthUser, requireAdminPage } from "@/lib/auth/guards";
+import { getBackend } from "@/lib/backend";
+import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
 export default async function ProjectsPage() {
-  const supabase = await createClient();
+  let projects: any[] = [];
+  let sheets: any[] = [];
+  let clients: any[] = [];
+  let assignments: any[] = [];
 
-  const { data: projects } = await supabase.from("projects").select("*, client:clients(name)").order("name");
-  const { data: sheets } = await supabase.from("work_sheets").select("project_id, worker_id, worker:profiles!work_sheets_worker_id_fkey(full_name), week_start").order("week_start", { ascending: false }).limit(1000);
-  const { data: clients } = await supabase.from("clients").select("id, name").order("name");
-  const { data: assignments } = await supabase.from("worker_projects").select("worker_id, project_id");
+  if (isLocalMode()) {
+    const user = await requireAdminPage();
+    const actor = actorFromAuthUser(user);
+    const backend = getBackend();
+    [projects, sheets, clients, assignments] = await Promise.all([
+      backend.listProjects(actor, { include_client: true }),
+      backend.listWorkSheets(actor, { include_worker: true, order_by: "week_start", order_dir: "desc", limit: 1000 }),
+      backend.listClients(actor, { include_project_count: false }),
+      backend.listWorkerProjects(actor, { include_project: false }),
+    ]);
+  } else {
+    // Modo cloud (legado): Supabase.
+    const supabase = await createClient();
+    const { data: projectsData } = await supabase.from("projects").select("*, client:clients(name)").order("name");
+    const { data: sheetsData } = await supabase.from("work_sheets").select("project_id, worker_id, worker:profiles!work_sheets_worker_id_fkey(full_name), week_start").order("week_start", { ascending: false }).limit(1000);
+    const { data: clientsData } = await supabase.from("clients").select("id, name").order("name");
+    const { data: assignmentsData } = await supabase.from("worker_projects").select("worker_id, project_id");
+    projects = projectsData || [];
+    sheets = sheetsData || [];
+    clients = clientsData || [];
+    assignments = assignmentsData || [];
+  }
 
-  // Aggregate per project — from sheets + assignments
   const projectData = new Map<string, { workers: Set<string>; workerNames: string[]; sheetCount: number; latestWeek: string }>();
-  for (const s of sheets || []) {
+  for (const s of sheets) {
     const pid = s.project_id;
     if (!pid) continue;
     if (!projectData.has(pid)) projectData.set(pid, { workers: new Set(), workerNames: [], sheetCount: 0, latestWeek: s.week_start });
     const d = projectData.get(pid)!;
     d.workers.add(s.worker_id);
-    // worker name from profiles join
-    const w = s.worker as any;
-    const name = w?.full_name || "";
+    const name = s.worker?.full_name || "";
     if (name && !d.workerNames.includes(name)) d.workerNames.push(name);
     d.sheetCount++;
     if (s.week_start > d.latestWeek) d.latestWeek = s.week_start;
   }
-  // Also count workers from assignments (even if they haven't submitted sheets yet)
-  for (const a of assignments || []) {
+  for (const a of assignments) {
     if (!projectData.has(a.project_id)) projectData.set(a.project_id, { workers: new Set(), workerNames: [], sheetCount: 0, latestWeek: "" });
     projectData.get(a.project_id)!.workers.add(a.worker_id);
   }
@@ -40,16 +60,16 @@ export default async function ProjectsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-bold text-brand-dark">Obras</h2>
-          <p className="text-sm text-brand-soft mt-0.5">{projects?.length || 0} obra{(projects?.length || 0) !== 1 ? "s" : ""}</p>
+          <p className="text-sm text-brand-soft mt-0.5">{projects.length} obra{projects.length !== 1 ? "s" : ""}</p>
         </div>
-        <AddProjectGlobal clients={clients || []} />
+        <AddProjectGlobal clients={clients} />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {(!projects || projects.length === 0) && (
+        {projects.length === 0 && (
           <div className="col-span-full card text-center py-12 text-brand-muted text-sm">Nenhuma obra registada.</div>
         )}
-        {projects?.map((p: any) => {
+        {projects.map((p) => {
           const d = projectData.get(p.id);
           const wc = d?.workers.size || 0;
           const sc = d?.sheetCount || 0;
@@ -65,11 +85,11 @@ export default async function ProjectsPage() {
                 <span>{wc} trabalhador{wc !== 1 ? "es" : ""}</span>
                 <span className="text-brand-light">·</span>
                 <span>{sc} folha{sc !== 1 ? "s" : ""}</span>
-                {d?.latestWeek && <><span className="text-brand-light">·</span><span className="text-brand-muted">{format(new Date(d.latestWeek+"T00:00:00"),"dd/MM/yy",{locale:pt})}</span></>}
+                {d?.latestWeek && <><span className="text-brand-light">·</span><span className="text-brand-muted">{format(new Date(d.latestWeek + "T00:00:00"), "dd/MM/yy", { locale: pt })}</span></>}
               </div>
               {d?.workerNames && d.workerNames.length > 0 && (
                 <div className="flex flex-wrap gap-1">
-                  {d.workerNames.slice(0, 5).map((name: string) => (
+                  {d.workerNames.slice(0, 5).map((name) => (
                     <span key={name} className="text-[11px] bg-brand-gold/10 text-brand-dark font-medium px-2 py-0.5 rounded-full">{name}</span>
                   ))}
                   {d.workerNames.length > 5 && <span className="text-[11px] text-brand-muted px-1">+{d.workerNames.length - 5}</span>}

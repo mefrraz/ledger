@@ -1,26 +1,24 @@
 "use client";
 
 import { useState } from "react";
-import { createClient } from "@/lib/supabase/client";
 import toast from "react-hot-toast";
+import { assignWorkerProject } from "@/app/hr/actions";
+import type { UsersProjectOption } from "./UsersPageClient";
 
 interface BulkTransferProps {
   workers: { id: string; full_name: string }[];
+  projects: UsersProjectOption[];
 }
 
-export default function BulkTransfer({ workers }: BulkTransferProps) {
+export default function BulkTransfer({ workers, projects }: BulkTransferProps) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [projectId, setProjectId] = useState("");
-  const [projects, setProjects] = useState<any[]>([]);
   const [saving, setSaving] = useState(false);
-  const supabase = createClient();
 
-  const openModal = async () => {
+  const openModal = () => {
     setOpen(true);
-    const { data } = await supabase.from("projects").select("id,name,number,client:clients(name)").order("name");
-    setProjects(data || []);
-    if (!data || data.length === 0) toast.error("Nenhuma obra registada. Crie obras primeiro.");
+    if (projects.length === 0) toast.error("Nenhuma obra registada. Crie obras primeiro.");
   };
 
   const toggle = (id: string) => {
@@ -31,7 +29,7 @@ export default function BulkTransfer({ workers }: BulkTransferProps) {
 
   const selectAll = () => {
     if (selected.size === workers.length) setSelected(new Set());
-    else setSelected(new Set(workers.map(w => w.id)));
+    else setSelected(new Set(workers.map((w) => w.id)));
   };
 
   const handle = async () => {
@@ -40,8 +38,8 @@ export default function BulkTransfer({ workers }: BulkTransferProps) {
     setSaving(true);
     let done = 0;
     for (const wid of Array.from(selected)) {
-      const { error } = await supabase.from("worker_projects").upsert({ worker_id: wid, project_id: projectId }, { onConflict: "worker_id,project_id" });
-      if (!error) done++;
+      const r = await assignWorkerProject(wid, projectId);
+      if (!r.error) done++;
     }
     toast.success(`${done} trabalhador(es) atribuído(s)!`);
     setSaving(false); setOpen(false); setSelected(new Set()); setProjectId("");
@@ -53,14 +51,14 @@ export default function BulkTransfer({ workers }: BulkTransferProps) {
     <button onClick={openModal} className="btn-secondary text-sm !py-2 !px-4">Transferir em massa</button>
     {open && (
       <div className="fixed inset-0 z-[100] flex items-start justify-center bg-black/40 overflow-y-auto py-8" onClick={() => setOpen(false)}>
-        <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-lg mx-4 space-y-4" onClick={e => e.stopPropagation()}>
+        <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-lg mx-4 space-y-4" onClick={(e) => e.stopPropagation()}>
           <h3 className="text-lg font-bold text-brand-dark">Transferir trabalhadores</h3>
 
           <div>
             <label className="label-field">Obra de destino</label>
-            <select value={projectId} onChange={e => setProjectId(e.target.value)} className="input-field">
+            <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="input-field">
               <option value="">— Selecionar obra —</option>
-              {projects.map((p: any) => (
+              {projects.map((p) => (
                 <option key={p.id} value={p.id}>{p.name} {p.number ? `(${p.number})` : ""} {p.client?.name ? `— ${p.client.name}` : ""}</option>
               ))}
             </select>
@@ -74,7 +72,7 @@ export default function BulkTransfer({ workers }: BulkTransferProps) {
               </button>
             </div>
             <div className="max-h-64 overflow-y-auto border border-brand-light/30 rounded-xl divide-y divide-brand-light/20">
-              {workers.map(w => (
+              {workers.map((w) => (
                 <label key={w.id} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-brand-light/5">
                   <input type="checkbox" checked={selected.has(w.id)} onChange={() => toggle(w.id)} className="rounded" />
                   <span className="text-sm text-brand-dark">{w.full_name}</span>

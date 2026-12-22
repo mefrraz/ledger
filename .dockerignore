@@ -1,0 +1,50 @@
+# Version control and local tooling
+.git
+.gitignore
+.github
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+
+# Dependencies and build output
+node_modules
+.next
+out
+coverage
+test-results
+playwright-report
+playwright/.cache
+*.tsbuildinfo
+
+# Secrets and environment files (never bake into the image)
+.env
+.env.*
+deploy/local/.env
+deploy/local/.env.*
+
+# Local data, backups and logs
+deploy/local/data
+deploy/local/backups
+data
+backups
+*.log
+*.dump
+*.sql.gz
+*.tar.gz
+
+# Documentation, tests and legacy cloud assets not needed in the image
+docs
+e2e
+mockups
+supabase
+tests
+README.md
+
+# Keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+.pgpass

@@ -30,6 +30,8 @@ export interface WorkSheet {
   entries: WorkEntry[];
   created_at?: string;
   updated_at?: string;
+  /** Data/hora da submissão (v10.8); null/ausente em rascunhos. */
+  submitted_at?: string | null;
   worker?: { full_name: string };
   project?: { name: string };
   work_entries?: WorkEntry[];
@@ -65,3 +67,33 @@ export const WORK_TYPE_LABELS: Record<string, string> = {
   preventive_maintenance: "Manutenção preventiva",
   corrective_maintenance: "Manutenção corretiva",
 };
+
+// ── Local mode / auth / backend domain types ──
+
+export type UserRole = "worker" | "admin" | "hr";
+export type SheetStatus = "draft" | "submitted" | "reviewed";
+export type AssignmentStatus = "pending" | "approved";
+export type ApiKeyRole = "read" | "admin";
+export type EmailLogType = "reminder" | "stats" | "reminder_friday";
+/** Tipo de email registado em `email_log`. */
+export type EmailDeliveryType =
+  | "invite"
+  | "resend_invite"
+  | "password_reset"
+  | "email_verification"
+  | "notification"
+  | "notification_digest"
+  | "weekly_reminder"
+  | "weekly_stats"
+  | "friday_reminder"
+  | "cron_alert"
+  | "custom"
+  | "generic";
+export type EmailDeliveryStatus = "pending" | "sent" | "failed" | "skipped";
+/** Estado derivado do convite de uma conta (API admin / UI). */
+export type InviteStatus = "ativo" | "pendente" | "expirado" | "usado" | "sem_convite";
+export type EmailAutomationRunStatus = "running" | "success" | "partial" | "error" | "skipped";
+export type EmailAutomationRunMode = "scheduled" | "manual";
+export type EmailAutomationScheduleSource = "db" | "env" | "default";
+export type DayKey = WorkEntry["day"];
+export type ShiftKey = WorkEntry["shift"];

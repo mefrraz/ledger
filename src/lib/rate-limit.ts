@@ -10,8 +10,9 @@ interface RateLimitEntry {
 
 const store = new Map<string, RateLimitEntry>();
 
-// Clean up expired entries every 5 minutes
-setInterval(() => {
+// Clean up expired entries every 5 minutes.
+// `.unref()` evita manter o processo (ex.: testes) vivo só por causa do timer.
+const cleanupTimer = setInterval(() => {
   const now = Date.now();
   const keysToDelete: string[] = [];
   store.forEach((entry, key) => {
@@ -19,6 +20,12 @@ setInterval(() => {
   });
   for (const key of keysToDelete) store.delete(key);
 }, 300_000);
+cleanupTimer.unref?.();
+
+/** Limpa o estado do rate limiter (principalmente para testes). */
+export function resetRateLimits(): void {
+  store.clear();
+}
 
 /**
  * Check if a key is rate limited.

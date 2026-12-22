@@ -1,0 +1,2 @@
+ALTER TABLE "email_log" DROP CONSTRAINT "email_log_status_check";--> statement-breakpoint
+ALTER TABLE "email_log" ADD CONSTRAINT "email_log_status_check" CHECK ("email_log"."status" IN ('pending', 'sent', 'failed', 'skipped'));

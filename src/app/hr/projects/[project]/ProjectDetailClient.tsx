@@ -1,7 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { createClient } from "@/lib/supabase/client";
+import { useState, useCallback } from "react";
 import { format, addDays, startOfWeek as sunStart } from "date-fns";
 import { pt } from "date-fns/locale";
 import MonthCalendar from "@/components/MonthCalendar";
@@ -9,6 +8,7 @@ import toast from "react-hot-toast";
 import { calcMinutes, formatMinutes } from "@/lib/utils";
 import { DAY_LABELS, WORK_TYPE_LABELS } from "@/lib/types";
 import EditProject from "./EditProject";
+import { markAsReviewed, markManyAsReviewed } from "@/app/hr/actions";
 
 const DL = DAY_LABELS;
 const WT = WORK_TYPE_LABELS;
@@ -19,7 +19,6 @@ export default function ProjectDetailClient({ project, sheets: allSheets, assign
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const supabase = createClient();
 
   // Get unique workers
   const workers = Array.from(new Map(allSheets.map(s => [s.worker_id, { id: s.worker_id, name: s.worker?.full_name }])).values());
@@ -55,16 +54,18 @@ export default function ProjectDetailClient({ project, sheets: allSheets, assign
   };
 
   const bulkValidate = async () => {
-    for (const id of Array.from(selected)) {
-      await supabase.from("work_sheets").update({ status: "reviewed" }).eq("id", id);
-    }
+    const ids = Array.from(selected);
+    if (ids.length === 0) return;
+    const r = await markManyAsReviewed(ids);
+    if (r.error) { toast.error(r.error); return; }
     setWeekSheets(prev => prev.map(s => selected.has(s.id) ? { ...s, status: "reviewed" } : s));
     setSelected(new Set());
-    toast.success(`${selected.size} folhas validadas!`);
+    toast.success(`${r.count ?? ids.length} folhas validadas!`);
   };
 
   const handleValidate = async (sheetId: string) => {
-    await supabase.from("work_sheets").update({status:"reviewed"}).eq("id",sheetId);
+    const r = await markAsReviewed(sheetId);
+    if (r.error) { toast.error(r.error); return; }
     setWeekSheets(prev => prev.map(s => s.id===sheetId ? {...s,status:"reviewed"} : s));
     toast.success("Validada!");
   };
