@@ -34,7 +34,7 @@ export default function WorkerShell({ userName, children }: { userName: string; 
         <div className="mx-auto max-w-5xl px-4 sm:px-6 h-14 flex items-center justify-between">
           <div className="flex items-center gap-8">
             <Link href="/worker/dashboard" className="flex items-center gap-3">
-              <Image src={brand.logoUrl} alt={brand.name} width={80} height={24} className="h-6 w-auto" />
+              <Image src={brand.logoUrl} alt="logo" width={80} height={24} className="h-6 w-auto" />
               <span className="text-[10px] tracking-[.2em] uppercase text-brand-muted font-semibold">{brand.name}</span>
             </Link>
             <div className="flex items-center gap-1">
@@ -56,7 +56,7 @@ export default function WorkerShell({ userName, children }: { userName: string; 
       <nav className="bg-white border-b border-brand-light/30 lg:hidden">
         <div className="mx-auto px-4 h-12 flex items-center justify-between">
           <Link href="/worker/dashboard" className="flex items-center gap-2">
-            <Image src={brand.logoUrl} alt={brand.name} width={67} height={20} className="h-5 w-auto" />
+            <Image src={brand.logoUrl} alt="logo" width={67} height={20} className="h-5 w-auto" />
             <span className="text-[10px] tracking-[.2em] uppercase text-brand-muted font-semibold">{brand.shortName}</span>
           </Link>
           <div className="flex items-center gap-3">

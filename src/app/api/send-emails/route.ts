@@ -11,14 +11,6 @@ import { isAdminRole } from "@/lib/backend/authz";
 import { ForbiddenError, ValidationError } from "@/lib/backend/errors";
 import { calcMinutes } from "@/lib/utils";
 
-const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "EQX Folha de Serviço";
-
-function emailLogoUrl(appUrl: string): string {
-  const configured = process.env.NEXT_PUBLIC_LOGO_URL || "/brand/eqx-logo.svg";
-  if (/^https?:\/\//i.test(configured)) return configured;
-  return `${appUrl.replace(/\/$/, "")}${configured.startsWith("/") ? "" : "/"}${configured}`;
-}
-
 function formatHours(totalMinutes: number): string {
   const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
@@ -60,7 +52,7 @@ export async function POST(request: Request) {
 
   const transporter = nodemailer.createTransport({ service: "gmail", auth: { user: gmailUser, pass: gmailPass } });
   const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-  const logoUrl = emailLogoUrl(appUrl);
+  const logoUrl = process.env.NEXT_PUBLIC_LOGO_URL || `${appUrl}/logo.png`;
   const now = new Date();
   const mon = new Date(now);
   mon.setDate(now.getDate() - ((now.getDay() + 6) % 7));
@@ -86,7 +78,7 @@ export async function POST(request: Request) {
         .map((line: string) => `<p style="margin:0 0 8px">${line || "&nbsp;"}</p>`)
         .join("");
       await transporter.sendMail({
-        from: `${APP_NAME} <${emailFrom}>`,
+        from: `${process.env.NEXT_PUBLIC_APP_NAME || "Ledger"} <${emailFrom}>`,
         to: w.email,
         subject: replaceVars(subject, w),
         html: `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:0;font-family:Arial,sans-serif;background:#F7F7F7">
@@ -94,14 +86,14 @@ export async function POST(request: Request) {
 <tr><td align="center">
 <table width="500" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.06)">
   <tr><td style="background:#fff;padding:24px 30px 16px;text-align:center;border-bottom:3px solid ${emailAccent}">
-    <img src="${logoUrl}" alt="${APP_NAME}" style="height:36px;max-width:180px" />
+    <img src="${logoUrl}" alt="logo" style="height:36px" />
   </td></tr>
   <tr><td style="padding:30px">
     <h2 style="margin:0 0 15px;color:#1a1a1a;font-size:18px">${replaceVars(subject, w)}</h2>
     ${replaceVars(htmlBody, w)}
   </td></tr>
   <tr><td style="background:#F7F7F7;padding:15px 30px;border-top:1px solid #eee">
-    <p style="margin:0;color:#aaa;font-size:11px;font-style:italic">Enviado automaticamente pela plataforma ${APP_NAME}.</p>
+    <p style="margin:0;color:#aaa;font-size:11px;font-style:italic">Enviado automaticamente pela plataforma ${process.env.NEXT_PUBLIC_APP_NAME || "Ledger"}.</p>
   </td></tr>
 </table>
 </td></tr></table></body></html>`,

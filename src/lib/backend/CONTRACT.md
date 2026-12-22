@@ -31,7 +31,7 @@ A indentação e os nomes de campos seguem o schema existente (snake_case), para
 | `EMAIL_FROM` | recomendado | `SMTP_USER` ou `GMAIL_USER` | Remetente; aceita `Nome <email>`. |
 | `EMAIL_REPLY_TO` | não | - | Reply-To por omissão para todos os emails (validado como email ou `Nome <email>`). |
 | `GMAIL_USER`, `GMAIL_APP_PASSWORD` | gmail | - | Compatibilidade com o modo cloud (Gmail). |
-| `NEXT_PUBLIC_APP_NAME`, `NEXT_PUBLIC_APP_SHORT_NAME`, `NEXT_PUBLIC_LOGO_URL`, `NEXT_PUBLIC_FAVICON_URL`, `NEXT_PUBLIC_ICON_192_URL`, `NEXT_PUBLIC_ICON_512_URL`, `NEXT_PUBLIC_BRAND_*`, `NEXT_PUBLIC_EMAIL_*` | não | EQX Folha de Serviço (assets locais `/brand/...`) | Marca. `NEXT_PUBLIC_*` sao embutidas no build do Next (build args no Docker). |
+| `NEXT_PUBLIC_APP_NAME`, `NEXT_PUBLIC_APP_SHORT_NAME`, `NEXT_PUBLIC_LOGO_URL`, `NEXT_PUBLIC_FAVICON_URL`, `NEXT_PUBLIC_BRAND_*`, `NEXT_PUBLIC_EMAIL_*` | não | Ledger neutro | Marca. `NEXT_PUBLIC_*` sao embutidas no build do Next (build args no Docker). |
 | `ADMIN_PASSWORD`, `ADMIN_NAME`, `ADMIN_ROLE`, `ADMIN_RESET_PASSWORD`, `SEED_PASSWORD` | nao | - | Apenas scripts (`create-admin`, `db:seed`); nao sao necessarias em runtime. |
 
 `getConfig()` devolve `AppConfig` (inclui `branding`, `email.smtp`, `email.gmail`, `adminDigest`, etc.). Erros: `ConfigError` com lista `{path, message}` sem segredos. `resolveEmailTransport(config)` e `isEmailConfigured(config)` estao em `src/lib/config`.
@@ -287,7 +287,7 @@ Ficheiros: `src/lib/storage/{paths,local,index,client}.ts`, rotas `src/app/api/s
 - **Cliente** (`@/lib/storage/client`): `uploadRubricaFile(file)`, `deleteRubricaFile(path)`, `rubricaUrl(path)`, `brandingUrl(name)`, `extractRubricaPathFromUrl(value)`. **Nao importar `@/lib/storage` no browser** (tem `fs`/`pg`).
 - **SignatureField**: substituir `supabase.storage.from("rubricas").upload/getPublicUrl` por `uploadRubricaFile(file)` (devolve `{path, url}`; guardar `url` em `entry.signature`). Em caso de erro mostrar `error.message`.
 - **Exportacoes**: para incluir a assinatura como imagem no `.doc`/HTML, converter com `getRubricaDataUrl(extractRubricaPathFromUrl(entry.signature))`; se for texto legado, manter o texto. O URL normal exige sessao, por isso o data URL e' preferivel em ficheiros descarregados.
-- **Branding**: `putBranding`/`getBranding` para logos servidos localmente; `public/brand/eqx-logo.svg` e `public/brand/favicon_eqx.png` continuam servidos estaticamente pelo Next. `NEXT_PUBLIC_LOGO_URL` pode apontar para `/brand/eqx-logo.svg` ou `/api/storage/branding/<nome>`.
+- **Branding**: `putBranding`/`getBranding` para logos servidos localmente; `public/ledger-logo.svg` e `public/ledger-favicon.svg` continuam servidos estaticamente pelo Next. `NEXT_PUBLIC_LOGO_URL` pode apontar para `/ledger-logo.svg` ou `/api/storage/branding/<nome>`.
 
 ---
 
@@ -304,7 +304,7 @@ Ficheiros: `src/lib/email/{transport,templates,index}.ts`.
   - `sendWeeklyReminder({to, fullName, weekStart?})`, `sendWeeklyStats({to, fullName, totalHours, sheetsCount})`, `sendFridayReminder({to, fullName})`
   - `sendCustom({to, subject, bodyText, vars})` (placeholders `{name}`, `{email}`, `{week_start}`, `{week_end}`, `{total_hours}`, `{sheets_count}`, `{obra_atual}`).
   - Sem transporte configurado, `send` devolve `{sent:false, skipped:true, reason}` (nao lanca) para nao falhar criacao de utilizadores; erros de envio lancam `EmailSendError`.
-- **Templates**: layout HTML com marca configurável (`renderLayout`), `escapeHtml`, `inviteEmailTemplate`/`resendInviteEmailTemplate`/`passwordResetEmailTemplate`, `notificationEmail`/`notificationDigestEmail`, `weeklyReminderEmail`/`weeklyStatsEmail`/`fridayReminderEmail`, `customEmail`. Por omissão, marca EQX Folha de Serviço e logo local `/brand/eqx-logo.svg`; `NEXT_PUBLIC_LOGO_URL` aceita absoluto ou caminho; cores: `NEXT_PUBLIC_EMAIL_ACCENT`/`NEXT_PUBLIC_EMAIL_BUTTON_TEXT`/`NEXT_PUBLIC_BRAND_PRIMARY`.
+- **Templates**: layout HTML neutro Ledger (`renderLayout`), `escapeHtml`, `inviteEmailTemplate`/`resendInviteEmailTemplate`/`passwordResetEmailTemplate`, `notificationEmail`/`notificationDigestEmail`, `weeklyReminderEmail`/`weeklyStatsEmail`/`fridayReminderEmail`, `customEmail`. Logo: `NEXT_PUBLIC_LOGO_URL` (absoluto ou caminho); cores: `NEXT_PUBLIC_EMAIL_ACCENT`/`NEXT_PUBLIC_EMAIL_BUTTON_TEXT`/`NEXT_PUBLIC_BRAND_PRIMARY`.
 - **Cron local** (`src/lib/cron/local.ts`, `runLocalCron({method?, now?, config?, db?, emailService?})`):
   1. Notificacoes por enviar -> `ADMIN_EMAIL` (digest se `ADMIN_DIGEST=true`; senao 1 email por notificacao); marca `emailed_at`.
   2. Domingo: lembrete a trabalhadores sem folha na semana que terminou no sabado anterior + resumo semanal a todos os trabalhadores com email; dedup por `weekly_email_log`.
