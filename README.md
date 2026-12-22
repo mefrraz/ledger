@@ -345,6 +345,15 @@ docs/
 
 ## Versão e estado
 
+### v10.14 (22/12/2026)
+
+- **Marca EQX local no Ledger**: nome visível **EQX Folha de Serviço**, sigla **EQX**, tema `#F1C411`, fundo `#F7F7F7`, logótipo animado, favicon e ícones PWA em `public/brand/` (`eqx-logo.svg`, `favicon_eqx.png`, `icon-192.png`, `icon-512.png`). Sem URLs do Supabase nem logos externos; o logótipo e o favicon são servidos pela própria aplicação.
+- **Configuração EQX**: os exemplos `deploy/local/.env.example` e `.env.local.example` trazem `NEXT_PUBLIC_APP_NAME`, `NEXT_PUBLIC_APP_SHORT_NAME`, `NEXT_PUBLIC_LOGO_URL`, `NEXT_PUBLIC_FAVICON_URL` e os ícones. O `deploy/local/.env` real continua **fora do repositório** (segredos); cada instalação copia os valores de marca do exemplo.
+- **IDs fixos em `eqx_hr`**: `employee.eqx_id` passa a ser imutável e único, com novos IDs `EQX-<n>` gerados por sequência/trigger. A alteração vive em `eqx_hr` (`tools/sql/employee_eqx_id.sql`), não numa migração do Ledger; o Ledger continua a usar `external_ref = employee.eqx_id` e nunca o email.
+- **Branding e documentação**: `src/lib/brand.ts`, layout, shells de RH/trabalhador, manifest, emails, `README`, `docs/LOCAL.md` e `docs/API.md` actualizados; `public/favicon*.png|svg` e `public/logo.png` antigos removidos.
+- **Sem alterações de dados no Ledger**: esta versão não altera schema nem segredos; o backup pré-deploy e o SQL de `eqx_hr` foram tratados fora do repositório.
+- **Testes**: novo teste de marca em `src/__tests__/brand.test.ts`; a suíte existente mantém-se.
+
 ### v10.13 (18/12/2026)
 
 - **A2 - rate limit por chave API admin**: a API v1 passa a limitar a chave `admin` a **600 pedidos/minuto por id da chave** (`api_keys.id`), sem depender do IP; a chave `read`, os pedidos sem chave e as chaves inválidas/revogadas mantêm **60 pedidos/minuto por IP**. O limite é aplicado depois da autenticação da chave (as tentativas inválidas continuam limitadas por IP) e o excesso devolve `429 RATE_LIMITED` com `Retry-After`. O mesmo limite aplica-se ao MCP e aos endpoints v1 que usam `getApiKeyActor`; o MCP devolve `429` com `Retry-After` em vez de `401`. Contador em memória (instância única), como antes. Contrato em `docs/API.md` e `docs/MCP.md`.
