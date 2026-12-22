@@ -329,8 +329,8 @@ O ficheiro de exemplo é `deploy/local/.env.example` (Compose) e `.env.local.exa
 |---|---|---|
 | `NEXT_PUBLIC_APP_NAME` | `Ledger` | Nome completo da aplicação. |
 | `NEXT_PUBLIC_APP_SHORT_NAME` | `Ledger` | Nome curto (PWA). |
-| `NEXT_PUBLIC_LOGO_URL` | `/ledger-logo.svg` | Logótipo horizontal. |
-| `NEXT_PUBLIC_FAVICON_URL` | `/ledger-favicon.svg` | Favicon / ícone PWA. |
+| `NEXT_PUBLIC_LOGO_URL` | `/logo.png` | Logótipo horizontal. |
+| `NEXT_PUBLIC_FAVICON_URL` | `/favicon.png` | Favicon / ícone PWA. |
 | `NEXT_PUBLIC_BRAND_PRIMARY` | `#F1C411` | Cor primária. |
 | `NEXT_PUBLIC_BRAND_DARK` | `#1a1a1a` | Cor escura. |
 | `NEXT_PUBLIC_BRAND_SOFT` | `#54595F` | Texto secundário. |
@@ -661,7 +661,7 @@ O backup/restauro de produção e o e2e são operações externas ao repositóri
 
 O repositório é entregue com a marca neutra **Ledger**:
 
-- `public/ledger-logo.svg` e `public/ledger-favicon.svg` (principais, usados por omissão);
+- `public/logo.png` e `public/favicon.png` (principais, usados por omissão);
 - `public/logo.png` e `public/favicon.png` (PNG neutros equivalentes);
 - `public/favicon.svg`, `public/icons/icon-192.svg` e `public/icons/icon-512.svg` (PWA/favicon neutros).
 
@@ -691,7 +691,7 @@ Não existem logótipos, domínios ou dados de empresas no repositório. A marca
 
 Notas:
 
-- O nome e o logótipo dos emails usam `NEXT_PUBLIC_APP_NAME` / `NEXT_PUBLIC_LOGO_URL`, com fallback para `${APP_URL}/ledger-logo.svg`.
+- O nome e o logótipo dos emails usam `NEXT_PUBLIC_APP_NAME` / `NEXT_PUBLIC_LOGO_URL`, com fallback para `${APP_URL}/logo.png`.
 - O logótipo deve ser legível sobre fundo claro; a cor de acento dos emails é `NEXT_PUBLIC_EMAIL_ACCENT`.
 - Não coloque o seu ficheiro `.env` no Git. Se usar um logótipo novo, pode mantê-lo em `public/` (faz parte do repositório) ou servir de um URL externo.
 - A marca predefinida é genérica: pode usar o Ledger como está ou substituir apenas nome/logótipo/cores.

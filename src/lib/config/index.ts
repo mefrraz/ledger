@@ -160,12 +160,12 @@ const envSchema = z.object({
     z.string().trim().min(1).default("Ledger")
   ),
   NEXT_PUBLIC_LOGO_URL: z.preprocess(
-    (v) => (v === undefined || v === "" ? "/ledger-logo.svg" : v),
-    z.string().trim().min(1).default("/ledger-logo.svg")
+    (v) => (v === undefined || v === "" ? "/logo.png" : v),
+    z.string().trim().min(1).default("/logo.png")
   ),
   NEXT_PUBLIC_FAVICON_URL: z.preprocess(
-    (v) => (v === undefined || v === "" ? "/ledger-favicon.svg" : v),
-    z.string().trim().min(1).default("/ledger-favicon.svg")
+    (v) => (v === undefined || v === "" ? "/favicon.png" : v),
+    z.string().trim().min(1).default("/favicon.png")
   ),
   NEXT_PUBLIC_BRAND_PRIMARY: z.string().trim().min(1).default("#F1C411"),
   NEXT_PUBLIC_BRAND_DARK: z.string().trim().min(1).default("#1a1a1a"),

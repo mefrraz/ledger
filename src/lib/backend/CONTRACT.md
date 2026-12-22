@@ -287,7 +287,7 @@ Ficheiros: `src/lib/storage/{paths,local,index,client}.ts`, rotas `src/app/api/s
 - **Cliente** (`@/lib/storage/client`): `uploadRubricaFile(file)`, `deleteRubricaFile(path)`, `rubricaUrl(path)`, `brandingUrl(name)`, `extractRubricaPathFromUrl(value)`. **Nao importar `@/lib/storage` no browser** (tem `fs`/`pg`).
 - **SignatureField**: substituir `supabase.storage.from("rubricas").upload/getPublicUrl` por `uploadRubricaFile(file)` (devolve `{path, url}`; guardar `url` em `entry.signature`). Em caso de erro mostrar `error.message`.
 - **Exportacoes**: para incluir a assinatura como imagem no `.doc`/HTML, converter com `getRubricaDataUrl(extractRubricaPathFromUrl(entry.signature))`; se for texto legado, manter o texto. O URL normal exige sessao, por isso o data URL e' preferivel em ficheiros descarregados.
-- **Branding**: `putBranding`/`getBranding` para logos servidos localmente; `public/ledger-logo.svg` e `public/ledger-favicon.svg` continuam servidos estaticamente pelo Next. `NEXT_PUBLIC_LOGO_URL` pode apontar para `/ledger-logo.svg` ou `/api/storage/branding/<nome>`.
+- **Branding**: `putBranding`/`getBranding` para logos servidos localmente; `public/logo.png` e `public/favicon.png` continuam servidos estaticamente pelo Next. `NEXT_PUBLIC_LOGO_URL` pode apontar para `/logo.png` ou `/api/storage/branding/<nome>`.
 
 ---
 

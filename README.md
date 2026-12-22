@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="public/ledger-logo.svg" alt="Ledger" width="360" />
+  <img src="public/logo.png" alt="Ledger" width="360" />
 </p>
 
 # Ledger
@@ -82,6 +82,24 @@ docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml r
 
 ---
 
+## Capturas
+
+Capturas da instalação genérica **Ledger**, com dados de demonstração (`demo.*@example.com`), sem marca de cliente.
+
+| Login | Dashboard do trabalhador |
+|---|---|
+| ![Login](docs/screenshots/login.png) | ![Dashboard do trabalhador](docs/screenshots/worker-dashboard.png) |
+
+| Folha de serviço | Dashboard admin |
+|---|---|
+| ![Folha de serviço](docs/screenshots/worker-sheet.png) | ![Dashboard admin](docs/screenshots/admin-dashboard.png) |
+
+| Trabalhadores | Empresas e obras |
+|---|---|
+| ![Trabalhadores](docs/screenshots/admin-users.png) | ![Empresas e obras](docs/screenshots/admin-projects.png) |
+
+---
+
 ## Funcionalidades
 
 ### Trabalhador
@@ -158,7 +176,7 @@ Os emails automáticos (notificações de submissão, lembretes de domingo/sexta
 | Cores configuráveis | Variáveis `NEXT_PUBLIC_BRAND_*` e `NEXT_PUBLIC_EMAIL_*` |
 | Nome configurável | `NEXT_PUBLIC_APP_NAME` e `NEXT_PUBLIC_APP_SHORT_NAME` |
 | Logótipo e favicon | `NEXT_PUBLIC_LOGO_URL` e `NEXT_PUBLIC_FAVICON_URL` |
-| Assets neutros | `public/ledger-logo.svg` e `public/ledger-favicon.svg` por omissão |
+| Assets neutros | `public/logo.png` e `public/favicon.png` por omissão |
 
 Ver a secção de marca em [`docs/LOCAL.md`](docs/LOCAL.md).
 
