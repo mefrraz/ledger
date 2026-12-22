@@ -41,15 +41,18 @@ describe("config", () => {
     expect(map.AUTH_SECRET).toContain("32");
   });
 
-  it("config local válida com defaults neutros Ledger", () => {
+  it("config local válida com defaults EQX Folha de Serviço", () => {
     const cfg = parseConfig(BASE_LOCAL);
     expect(cfg.dataBackend).toBe("local");
     expect(cfg.appUrl).toBe("http://localhost:3000");
     expect(cfg.storageDir).toBe("./data/storage");
     expect(cfg.port).toBe(3000);
-    expect(cfg.branding.appName).toBe("Ledger");
-    expect(cfg.branding.logoUrl).toBe("/ledger-logo.svg");
-    expect(cfg.branding.faviconUrl).toBe("/ledger-favicon.svg");
+    expect(cfg.branding.appName).toBe("EQX Folha de Serviço");
+    expect(cfg.branding.shortName).toBe("EQX");
+    expect(cfg.branding.logoUrl).toBe("/brand/eqx-logo.svg");
+    expect(cfg.branding.faviconUrl).toBe("/brand/favicon_eqx.png");
+    expect(cfg.branding.icon192Url).toBe("/brand/icon-192.png");
+    expect(cfg.branding.icon512Url).toBe("/brand/icon-512.png");
     expect(cfg.email.transport).toBe("auto");
     expect(cfg.adminDigest).toBe(false);
   });

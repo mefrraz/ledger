@@ -1,6 +1,8 @@
 /**
  * Templates de email (HTML + texto simples), com marca white-label da config.
- * Identidade neutra Ledger por omissão. Nenhum segredo ou domínio fixo.
+ * Identidade EQX Folha de Serviço por omissão. Nenhum segredo ou domínio fixo.
+ * O logótipo é resolvido a partir de `branding.logoUrl` (por omissão, o asset
+ * local `/brand/eqx-logo.svg` servido pela própria instalação).
  */
 import type { AppConfig } from "@/lib/config";
 

@@ -23,7 +23,7 @@ Browser / API / cliente MCP
    storage local (bind ./data/storage)
 ```
 
-A aplicação é genérica e white-label. A marca Ledger é apenas o valor por omissão; ver a secção 10 (Marca).
+A aplicação é genérica e white-label. A marca por omissão desta instalação é **EQX Folha de Serviço**; ver a secção 10 (Marca).
 
 ---
 
@@ -133,7 +133,7 @@ Edite `deploy/local/.env` e preencha, no mínimo:
 | `AUTH_SECRET` | Segredo com 32 ou mais caracteres (`openssl rand -hex 32`). Obrigatório. |
 | `CRON_SECRET` | Segredo com 32 ou mais caracteres (`openssl rand -hex 32`). Obrigatório para o cron. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | Dados do servidor SMTP. |
-| `EMAIL_FROM` | Remetente dos emails, por exemplo `"Ledger <no-reply@example.com>"`. |
+| `EMAIL_FROM` | Remetente dos emails, por exemplo `"EQX Folha de Serviço <no-reply@example.com>"`. |
 | `ADMIN_EMAIL` | Email do administrador que recebe notificações. |
 | `APP_URL` | URL público da app, por exemplo `http://192.168.1.50:3000` ou `https://ledger.example.com`. |
 | `INVITE_CODE` | Código de convite para registo de trabalhadores. Vazio desativa o registo público. |
@@ -303,7 +303,7 @@ O ficheiro de exemplo é `deploy/local/.env.example` (Compose) e `.env.local.exa
 | `SMTP_SECURE` | não | `false` | `true` para TLS implícito (tipicamente 465); `false` para STARTTLS (587). |
 | `SMTP_USER` | não | nenhum | Utilizador SMTP. |
 | `SMTP_PASS` | não | nenhum | Password ou app password SMTP. |
-| `EMAIL_FROM` | sim com `smtp` (ou `SMTP_USER`) | nenhum | Remetente exibido, por exemplo `"Ledger <no-reply@example.com>"`. |
+| `EMAIL_FROM` | sim com `smtp` (ou `SMTP_USER`) | nenhum | Remetente exibido, por exemplo `"EQX Folha de Serviço <no-reply@example.com>"`. |
 | `EMAIL_REPLY_TO` | não | nenhum | Reply-To aplicado por omissão a todos os emails (ex.: `rh@eqx.pt` ou `"EQX RH <rh@eqx.pt>"`). Validado no arranque. |
 | `ADMIN_EMAIL` | recomendada | nenhum | Destinatário das notificações de admin. |
 | `ADMIN_DIGEST` | não | `1` no Compose | `1` agrupa as notificações num único email por execução do cron. |
@@ -327,10 +327,12 @@ O ficheiro de exemplo é `deploy/local/.env.example` (Compose) e `.env.local.exa
 
 | Variável | Por omissão | Descrição |
 |---|---|---|
-| `NEXT_PUBLIC_APP_NAME` | `Ledger` | Nome completo da aplicação. |
-| `NEXT_PUBLIC_APP_SHORT_NAME` | `Ledger` | Nome curto (PWA). |
-| `NEXT_PUBLIC_LOGO_URL` | `/ledger-logo.svg` | Logótipo horizontal. |
-| `NEXT_PUBLIC_FAVICON_URL` | `/ledger-favicon.svg` | Favicon / ícone PWA. |
+| `NEXT_PUBLIC_APP_NAME` | `EQX Folha de Serviço` | Nome completo da aplicação. |
+| `NEXT_PUBLIC_APP_SHORT_NAME` | `EQX` | Nome curto (PWA). |
+| `NEXT_PUBLIC_LOGO_URL` | `/brand/eqx-logo.svg` | Logótipo horizontal (asset local). |
+| `NEXT_PUBLIC_FAVICON_URL` | `/brand/favicon_eqx.png` | Favicon / ícone PWA. |
+| `NEXT_PUBLIC_ICON_192_URL` | `/brand/icon-192.png` | Ícone PWA 192x192. |
+| `NEXT_PUBLIC_ICON_512_URL` | `/brand/icon-512.png` | Ícone PWA 512x512. |
 | `NEXT_PUBLIC_BRAND_PRIMARY` | `#F1C411` | Cor primária. |
 | `NEXT_PUBLIC_BRAND_DARK` | `#1a1a1a` | Cor escura. |
 | `NEXT_PUBLIC_BRAND_SOFT` | `#54595F` | Texto secundário. |
@@ -659,24 +661,27 @@ O backup/restauro de produção e o e2e são operações externas ao repositóri
 
 ## 10. Marca (white-label)
 
-O repositório é entregue com a marca neutra **Ledger**:
+A instalação é entregue com a marca **EQX Folha de Serviço** (sigla **EQX**) e assets locais em `public/brand/`:
 
-- `public/ledger-logo.svg` e `public/ledger-favicon.svg` (principais, usados por omissão);
-- `public/logo.png` e `public/favicon.png` (PNG neutros equivalentes);
-- `public/favicon.svg`, `public/icons/icon-192.svg` e `public/icons/icon-512.svg` (PWA/favicon neutros).
+- `public/brand/eqx-logo.svg`: logótipo horizontal animado, usado no login, no layout e nos emails;
+- `public/brand/favicon_eqx.png`: favicon 334x334;
+- `public/brand/icon-192.png` e `public/brand/icon-512.png`: ícones PWA locais gerados a partir do favicon;
+- cores da marca: `#F1C411`, `#1a1a1a`, `#54595F`, `#7A7A7A`, `#CFCFCF`, `#F7F7F7`, `#61CE70`, `#98C03E`.
 
-Não existem logótipos, domínios ou dados de empresas no repositório. A marca é configurada por ambiente e por ficheiros em `public/`.
+O `manifest` usa o tema `#F1C411`, fundo `#F7F7F7` e os ícones locais 192x192 e 512x512. O logótipo, o favicon e os ícones são servidos pela própria instalação a partir de caminhos locais `/brand/...`; não são usadas URLs do Supabase nem links externos para logos. Os assets antigos (`ledger-logo.svg`, `ledger-favicon.svg`, `logo.png`, `favicon.png`, `favicon.svg` e `icons/*.svg`) foram removidos de `public/` e ficam no histórico Git.
 
 ### Trocar a marca
 
-1. Coloque os seus ficheiros em `public/` (recomendado) ou use URLs HTTPS acessíveis.
+1. Coloque os seus ficheiros em `public/brand/` (recomendado) ou use URLs HTTPS acessíveis.
 2. Edite `deploy/local/.env`:
 
    ```env
    NEXT_PUBLIC_APP_NAME=A Minha Empresa
    NEXT_PUBLIC_APP_SHORT_NAME=MinhaEmpresa
-   NEXT_PUBLIC_LOGO_URL=/minha-empresa-logo.svg
-   NEXT_PUBLIC_FAVICON_URL=/minha-empresa-favicon.svg
+   NEXT_PUBLIC_LOGO_URL=/brand/minha-empresa-logo.svg
+   NEXT_PUBLIC_FAVICON_URL=/brand/minha-empresa-favicon.png
+   NEXT_PUBLIC_ICON_192_URL=/brand/minha-empresa-icon-192.png
+   NEXT_PUBLIC_ICON_512_URL=/brand/minha-empresa-icon-512.png
    NEXT_PUBLIC_BRAND_PRIMARY="#0055AA"
    # restantes NEXT_PUBLIC_BRAND_* e NEXT_PUBLIC_EMAIL_*
    ```
@@ -691,10 +696,12 @@ Não existem logótipos, domínios ou dados de empresas no repositório. A marca
 
 Notas:
 
-- O nome e o logótipo dos emails usam `NEXT_PUBLIC_APP_NAME` / `NEXT_PUBLIC_LOGO_URL`, com fallback para `${APP_URL}/ledger-logo.svg`.
+- O nome e o logótipo dos emails usam `NEXT_PUBLIC_APP_NAME` / `NEXT_PUBLIC_LOGO_URL`, com fallback para `${APP_URL}/brand/eqx-logo.svg`.
 - O logótipo deve ser legível sobre fundo claro; a cor de acento dos emails é `NEXT_PUBLIC_EMAIL_ACCENT`.
-- Não coloque o seu ficheiro `.env` no Git. Se usar um logótipo novo, pode mantê-lo em `public/` (faz parte do repositório) ou servir de um URL externo.
-- A marca predefinida é genérica: pode usar o Ledger como está ou substituir apenas nome/logótipo/cores.
+- Não coloque o seu ficheiro `.env` no Git. Se usar um logótipo novo, pode mantê-lo em `public/brand/` (faz parte do repositório) ou servir de um URL externo.
+- A marca predefinida é EQX Folha de Serviço: pode usá-la como está ou substituir nome, logótipo, favicon, ícones e cores.
+- O logótipo animado é um SVG; alguns clientes de email não animam SVG (mostram o logótipo estático ou bloqueiam imagens). A aplicação web serve o SVG local: o ficheiro original tinha BOM e começava em `<svg>`, e o `next/image` do Next 14 só reconhece SVG com declaração XML; foi adicionada a declaração `<?xml version="1.0" encoding="UTF-8"?>` e removido o BOM, sem alterar cores, animação ou o restante conteúdo. Se o build ou o render falhar noutra instalação, usar uma versão estática local equivalente e documentar a alteração.
+- No deploy desta instalação, o `.env` de produção tem de passar a usar os caminhos `/brand/...` (nome, sigla, logótipo, favicon e ícones) e a imagem tem de ser reconstruída. O antigo bind `deploy/local/data/branding` deixou de ser usado pelo Compose; pode ser arquivado depois de confirmar o novo logótipo.
 
 ---
 
@@ -816,7 +823,7 @@ Altere `APP_PORT` em `deploy/local/.env` (por exemplo `APP_PORT=3001`), atualize
 
 - As `NEXT_PUBLIC_*` são embutidas no build: alterações exigem `$COMPOSE up -d --build`.
 - Limpe a cache do browser e, se necessário, desregiste o service worker PWA.
-- Confirme que os ficheiros referenciados existem em `public/` e que `NEXT_PUBLIC_LOGO_URL`/`NEXT_PUBLIC_FAVICON_URL` estão corretos.
+- Confirme que os ficheiros referenciados existem em `public/brand/` e que `NEXT_PUBLIC_LOGO_URL`/`NEXT_PUBLIC_FAVICON_URL`/`NEXT_PUBLIC_ICON_*_URL` estão corretos.
 
 ### `docker compose` sem permissão
 
@@ -1036,7 +1043,7 @@ Esta secção descreve o comportamento introduzido na v10.13. Em produção nada
 - **Build:** a imagem usa `next start` (Node 20, `node_modules` de produção, `.next`, `public`, `drizzle/`, `scripts/`). O modo `output: standalone` não está ativado em `next.config.js`; pode ser adotado numa iteração futura para reduzir a imagem. O `next.config.js` não foi alterado por esta entrega.
 - **Scripts:** `db:migrate`, `db:seed` e `create-admin` são scripts `.mjs` puros (Node 20) e requerem apenas dependências de produção. O `db:generate` é de desenvolvimento.
 - **Modo cloud legado:** `vercel.json`, `supabase/` e o bloco cloud de `.env.local.example` mantêm-se para referência do modo cloud opcional. Podem conter referências antigas de marca/domínios da versão anterior; não são usados pelo modo local e não devem ser introduzidas novas. O antigo `deploy/vps` (backup de Supabase em VPS) foi removido por ser legado do modo cloud.
-- **Código em migração:** o refactor local (`src/**`, `drizzle/**`, `scripts/**`) está a ser concluído noutro âmbito. Nesta entrega, `src/**`, `public/`, `README.md`, `docs/`, `.env.local.example` e `deploy/local/` não têm referências à marca antiga. Podem subsistir referências antigas em `supabase/`, `mockups/`, `e2e/`, `playwright.config.ts` e no comentário de `scripts/seed.mjs` (que apenas afirma não usar dados nem marca reais); nenhum destes ficheiros é usado pelo modo local. A configuração de marca desta instalação é feita por `NEXT_PUBLIC_*` e pelos assets de `public/` descritos acima.
+- **Código em migração:** o branding local EQX foi aplicado em `src/**`, `public/brand/`, `README.md`, `docs/`, `.env.local.example` e `deploy/local/`. O modo cloud legado (`supabase/`, `vercel.json`, `mockups/`, `e2e/`, `playwright.config.ts`) mantém-se apenas como referência e pode conter referências antigas; não é usado pelo modo local. A configuração de marca desta instalação é feita por `NEXT_PUBLIC_*` e pelos assets de `public/brand/` descritos acima.
 - **TLS/reverse proxy:** não incluídos; a app publica HTTP na porta `APP_PORT`. Use um reverse proxy para HTTPS.
 - **Backup:** não há serviço de backup automático no Compose; use `deploy/local/backup.sh` com o cron do host. O backup não é um snapshot atómico entre BD e storage.
 - **Alta disponibilidade:** instalação de nó único (Postgres local); não há replicação nem failover.

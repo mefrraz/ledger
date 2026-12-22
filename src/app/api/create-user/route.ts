@@ -13,9 +13,18 @@ import { isAdminRole } from "@/lib/backend/authz";
 import { ForbiddenError, ValidationError } from "@/lib/backend/errors";
 import { getClientIp } from "@/lib/auth/config";
 
-const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Ledger";
+const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "EQX Folha de Serviço";
+const APP_URL = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 const emailAccent = process.env.NEXT_PUBLIC_EMAIL_ACCENT || process.env.NEXT_PUBLIC_BRAND_PRIMARY || "#F1C411";
 const emailButtonText = process.env.NEXT_PUBLIC_EMAIL_BUTTON_TEXT || "#1a1a1a";
+
+function emailLogoUrl(appUrl: string): string {
+  const configured = process.env.NEXT_PUBLIC_LOGO_URL || "/brand/eqx-logo.svg";
+  if (/^https?:\/\//i.test(configured)) return configured;
+  return `${appUrl.replace(/\/$/, "")}${configured.startsWith("/") ? "" : "/"}${configured}`;
+}
+
+const LOGO_URL = emailLogoUrl(APP_URL);
 
 export async function POST(request: Request) {
   if (isLocalMode()) return localCreateUser(request);
@@ -77,8 +86,7 @@ export async function POST(request: Request) {
     if (gmailUser && gmailPass) {
       try {
         const transporter = nodemailer.createTransport({ service: "gmail", auth: { user: gmailUser, pass: gmailPass } });
-        const appUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-        const setPasswordUrl = `${appUrl}/auth/set-password?token=${inviteToken}`;
+        const setPasswordUrl = `${APP_URL}/auth/set-password?token=${inviteToken}`;
         await transporter.sendMail({
           from: gmailUser,
           to: email,
@@ -151,7 +159,7 @@ function inviteEmailTemplate(fullName: string, link: string) {
 <tr><td align="center">
 <table width="500" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.06)">
   <tr><td style="background:#fff;padding:24px 30px 16px;text-align:center;border-bottom:3px solid ${emailAccent}">
-    <h2 style="margin:0;color:#1a1a1a;font-size:18px">${APP_NAME}</h2>
+    <img src="${LOGO_URL}" alt="${APP_NAME}" style="height:36px;max-width:180px" />
   </td></tr>
   <tr><td style="padding:30px">
     <h2 style="margin:0 0 10px;color:#1a1a1a;font-size:18px">Bem-vindo, ${fullName}</h2>

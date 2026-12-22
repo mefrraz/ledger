@@ -3,8 +3,9 @@
 # Ledger - imagem de producao self-hosted (Docker Compose).
 # Multi-stage: deps -> builder -> prod-deps -> runner.
 # A imagem nao contem segredos, dominios nem ficheiros .env.
-# Build args: apenas marca publica generica (Ledger); NEXT_PUBLIC_* ficam
-# embutidas no build do Next.js. Para outra marca, rebuild com --build-arg.
+# Build args: marca publica (por omissao EQX Folha de Serviço, com assets locais
+# em public/brand/); NEXT_PUBLIC_* ficam embutidas no build do Next.js.
+# Para outra marca, rebuild com --build-arg.
 
 FROM node:20-alpine AS deps
 WORKDIR /app
@@ -16,11 +17,13 @@ FROM node:20-alpine AS builder
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
-# Marca generica por defeito. Alterar exige rebuild da imagem.
-ARG NEXT_PUBLIC_APP_NAME=Ledger
-ARG NEXT_PUBLIC_APP_SHORT_NAME=Ledger
-ARG NEXT_PUBLIC_LOGO_URL=/ledger-logo.svg
-ARG NEXT_PUBLIC_FAVICON_URL=/ledger-favicon.svg
+# Marca EQX por defeito. Alterar exige rebuild da imagem.
+ARG NEXT_PUBLIC_APP_NAME="EQX Folha de Serviço"
+ARG NEXT_PUBLIC_APP_SHORT_NAME=EQX
+ARG NEXT_PUBLIC_LOGO_URL=/brand/eqx-logo.svg
+ARG NEXT_PUBLIC_FAVICON_URL=/brand/favicon_eqx.png
+ARG NEXT_PUBLIC_ICON_192_URL=/brand/icon-192.png
+ARG NEXT_PUBLIC_ICON_512_URL=/brand/icon-512.png
 ARG NEXT_PUBLIC_BRAND_PRIMARY="#F1C411"
 ARG NEXT_PUBLIC_BRAND_DARK="#1a1a1a"
 ARG NEXT_PUBLIC_BRAND_SOFT="#54595F"
@@ -36,6 +39,8 @@ ENV NEXT_PUBLIC_APP_NAME="$NEXT_PUBLIC_APP_NAME" \
     NEXT_PUBLIC_APP_SHORT_NAME="$NEXT_PUBLIC_APP_SHORT_NAME" \
     NEXT_PUBLIC_LOGO_URL="$NEXT_PUBLIC_LOGO_URL" \
     NEXT_PUBLIC_FAVICON_URL="$NEXT_PUBLIC_FAVICON_URL" \
+    NEXT_PUBLIC_ICON_192_URL="$NEXT_PUBLIC_ICON_192_URL" \
+    NEXT_PUBLIC_ICON_512_URL="$NEXT_PUBLIC_ICON_512_URL" \
     NEXT_PUBLIC_BRAND_PRIMARY="$NEXT_PUBLIC_BRAND_PRIMARY" \
     NEXT_PUBLIC_BRAND_DARK="$NEXT_PUBLIC_BRAND_DARK" \
     NEXT_PUBLIC_BRAND_SOFT="$NEXT_PUBLIC_BRAND_SOFT" \

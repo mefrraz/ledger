@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="public/ledger-logo.svg" alt="Ledger" width="360" />
+  <img src="public/brand/eqx-logo.svg" alt="EQX Folha de Serviço" width="360" />
 </p>
 
-# Ledger
+# EQX Folha de Serviço
 
 Plataforma de gestão de folhas de serviço semanais, preparada para instalação **self-hosted**. O trabalhador preenche as horas e os trabalhos no telemóvel em minutos; o RH consulta, valida, gera documentos e exporta tudo.
 
-A aplicação é genérica e **white-label**: a marca (nome, logótipo, favicon e cores) é definida por variáveis de ambiente e ficheiros em `public/`. O repositório é entregue com a marca neutra **Ledger**, sem referências a empresas, domínios ou serviços externos.
+A aplicação (Ledger) é genérica e **white-label**: a marca (nome, logótipo, favicon, ícones e cores) é definida por variáveis de ambiente e ficheiros em `public/brand/`. O repositório é entregue com a marca **EQX Folha de Serviço** (sigla **EQX**), com logótipo animado, favicon e ícones PWA locais em `public/brand/`; não são usadas URLs do Supabase nem links externos de logos.
 
-**Versão atual:** v10.13 (18/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta.
+**Versão atual:** v10.14 (22/12/2026). Ver a secção [Versão e estado](#versão-e-estado) para o que mudou e o que falta, e [Branding EQX e IDs eqx fixos](#branding-eqx-e-ids-eqx-fixos) para o branding local e os IDs fixos de `eqx_hr`.
 
 > **Método oficial de instalação:** Docker Compose. Ver o guia completo em [`docs/LOCAL.md`](docs/LOCAL.md).
 
@@ -156,9 +156,40 @@ Os emails automáticos (notificações de submissão, lembretes de domingo/sexta
 | Cores configuráveis | Variáveis `NEXT_PUBLIC_BRAND_*` e `NEXT_PUBLIC_EMAIL_*` |
 | Nome configurável | `NEXT_PUBLIC_APP_NAME` e `NEXT_PUBLIC_APP_SHORT_NAME` |
 | Logótipo e favicon | `NEXT_PUBLIC_LOGO_URL` e `NEXT_PUBLIC_FAVICON_URL` |
-| Assets neutros | `public/ledger-logo.svg` e `public/ledger-favicon.svg` por omissão |
+| Ícones PWA | `NEXT_PUBLIC_ICON_192_URL` e `NEXT_PUBLIC_ICON_512_URL` |
+| Assets EQX por omissão | `public/brand/eqx-logo.svg` (animado), `favicon_eqx.png`, `icon-192.png` e `icon-512.png`, servidos em `/brand/...` |
 
 Ver a secção de marca em [`docs/LOCAL.md`](docs/LOCAL.md).
+
+---
+
+## Branding EQX e IDs eqx fixos
+
+### Branding local EQX
+
+- Nome: **EQX Folha de Serviço**; sigla: **EQX**; manifest com tema `#F1C411` e fundo `#F7F7F7`; cores mantidas (`#F1C411`, `#1a1a1a`, `#54595F`, `#7A7A7A`, `#CFCFCF`, `#F7F7F7`, `#61CE70`, `#98C03E`).
+- Assets locais em `public/brand/`: `eqx-logo.svg` (logótipo animado, ~646 KB), `favicon_eqx.png` (334x334), `icon-192.png` e `icon-512.png` (gerados a partir do favicon). São servidos pela própria instalação em `/brand/...`; o manifest, o layout, o login/auth e os emails usam estes caminhos locais.
+- `src/lib/brand.ts`, `src/app/manifest.ts`, `src/app/layout.tsx`, `src/lib/config/index.ts` e os templates/rotas de email usam os defaults EQX. Os assets antigos (`ledger-logo.svg`, `ledger-favicon.svg`, `logo.png`, `favicon.png`, `favicon.svg`, `icons/icon-192.svg`, `icons/icon-512.svg`) foram removidos de `public/` e ficam no histórico Git.
+- O antigo bind `deploy/local/data/branding` foi removido do Compose. O logótipo alvo é o SVG animado local. O ficheiro original tinha BOM e começava em `<svg>`; o `next/image` do Next 14 só reconhece SVG com declaração XML, pelo que foi adicionada a declaração `<?xml version="1.0" encoding="UTF-8"?>` e removido o BOM, sem alterar cores, animação ou o restante conteúdo. Não foi necessária versão estática.
+- Testes: `src/__tests__/brand.test.ts` valida defaults, manifest, dimensões dos PNG e ausência de URLs externas/Supabase; `src/__tests__/config.test.ts` cobre os defaults de configuração.
+
+### IDs eqx fixos (`eqx_hr`)
+
+- `employee.eqx_id` é `text NOT NULL UNIQUE`; na cópia de 22/12/2026 tem 1070 valores únicos: `EQX-<n>` (máx. 11328) e `EQX-H-<n>` (máx. 11323). A ordenação é visual; nenhum código renumera nem alphabetiza IDs.
+- SQL em `../tools/sql/employee_eqx_id.sql` (idempotente; **não aplicado em produção por esta alteração**):
+  - sequência `public.employee_eqx_id_seq` começa em 11329 (`max(11328, max EQX-<n> existente) + 1`) e nunca recua;
+  - trigger `trg_employee_eqx_id_assign` (`BEFORE INSERT`) aloca o próximo `EQX-<n>` a colaboradores novos com `eqx_id` NULL/vazio, com advisory lock transacional e salto de colisões; IDs explícitos (incluindo `EQX-H-...` e IDs externos de importações legadas) são preservados sem reescrita;
+  - trigger `trg_employee_eqx_id_immutable` (`BEFORE UPDATE`) rejeita qualquer alteração de `eqx_id`; `UNIQUE employee_eqx_id_key` mantém-se;
+  - rollback/delete consomem o valor da sequência (buraco intencional): um ID atribuído nunca é reutilizado.
+- Testes: `../tools/sql/employee_eqx_id_TESTES.sql` (transacional, termina em `ROLLBACK`; a sequência não é transacional e avança) e `../tools/sql/employee_eqx_id_CONCORRENCIA_TESTE.mjs` (duas sessões, advisory lock, sequência, rollback, IDs explícitos e imutabilidade). Comandos e resultados em `../tools/sql/employee_eqx_id_ESTADO.md`.
+
+### Deploy (root)
+
+1. Fazer backup de `eqx_hr` antes de aplicar SQL.
+2. Em `deploy/local/.env` (sem alterar segredos), atualizar as linhas de marca: `NEXT_PUBLIC_APP_NAME="EQX Folha de Serviço"`, `NEXT_PUBLIC_APP_SHORT_NAME=EQX`, `NEXT_PUBLIC_LOGO_URL=/brand/eqx-logo.svg`, `NEXT_PUBLIC_FAVICON_URL=/brand/favicon_eqx.png`. Opcional: `NEXT_PUBLIC_ICON_192_URL=/brand/icon-192.png` e `NEXT_PUBLIC_ICON_512_URL=/brand/icon-512.png` (ou remover as linhas para usar os defaults). O `deploy/local/data/branding` antigo pode ser arquivado; deixou de ser montado.
+3. Rebuild/restart do stack Ledger: `docker compose --env-file deploy/local/.env -f deploy/local/docker-compose.yml up -d --build` (depois de confirmação; o deploy/restart é feito pelo root).
+4. Aplicar o SQL em `eqx_hr`: `sudo docker exec -i eqx-postgres psql -U eqx -d eqx_hr -v ON_ERROR_STOP=1 < /home/dsh/eqx/tools/sql/employee_eqx_id.sql`.
+5. Verificar em leitura (triggers, sequência, contagem e máximo de `EQX-<n>`). **Não executar os ficheiros de teste em produção:** a sequência avança mesmo com `ROLLBACK`.
 
 ---
 
@@ -286,6 +317,7 @@ deploy/local/
 ├── .env.example                   # Exemplo de configuracao local
 ├── backup.sh                      # Backup (pg_dump + storage)
 └── restore.sh                     # Restauro
+public/brand/                      # Logotipo animado, favicon e ícones PWA locais EQX
 Dockerfile                         # Imagem de producao da app (multi-stage)
 docs/
 ├── LOCAL.md                       # Instalacao self-hosted

@@ -140,9 +140,9 @@ describe("M6: logo_url seguro para next/image", () => {
     for (const value of [
       "https://example.com/logo.png",
       "https://cdn.example.pt/img/logo.svg?v=2",
-      "/ledger-logo.svg",
+      "/brand/eqx-logo.svg",
       "/api/storage/branding/logo.png",
-      "/icons/icon-192.svg",
+      "/brand/icon-192.png",
     ]) {
       expect(optionalLogoUrl(value), value).toBe(value);
     }
@@ -177,4 +177,3 @@ describe("M6: logo_url seguro para next/image", () => {
     }
   });
 });
-
