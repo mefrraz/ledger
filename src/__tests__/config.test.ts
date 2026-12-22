@@ -48,8 +48,8 @@ describe("config", () => {
     expect(cfg.storageDir).toBe("./data/storage");
     expect(cfg.port).toBe(3000);
     expect(cfg.branding.appName).toBe("Ledger");
-    expect(cfg.branding.logoUrl).toBe("/ledger-logo.svg");
-    expect(cfg.branding.faviconUrl).toBe("/ledger-favicon.svg");
+    expect(cfg.branding.logoUrl).toBe("/logo.png");
+    expect(cfg.branding.faviconUrl).toBe("/favicon.png");
     expect(cfg.email.transport).toBe("auto");
     expect(cfg.adminDigest).toBe(false);
   });
